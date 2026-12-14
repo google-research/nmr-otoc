@@ -47,7 +47,7 @@ The simulated physical system represents a solid-state NMR setup, typically feat
 
 The Hamiltonian is partitioned into homogeneous and heterogeneous parts, scaled by parameters $\eta_{\text{hom}}$ and $\eta_{\text{het}}$:
 
-$$H = \eta_{\text{hom}} H_{\text{hom}} + \eta_{\text{het}} H_{\text{het}}$$
+$$H = 2\pi \left(\eta_{\text{hom}} H_{\text{hom}} + \eta_{\text{het}} H_{\text{het}}\right)$$
 
 ### Homogeneous Coupling (DQ Term)
 Homogeneous couplings occur between spins of the same species (Carbon-Carbon and Proton-Proton). In the Double Quantum (DQ) Hamiltonian frame (often used in NMR scrambling experiments like DREAM), this interaction takes the form:

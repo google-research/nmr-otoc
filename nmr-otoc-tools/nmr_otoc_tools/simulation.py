@@ -166,8 +166,9 @@ def make_experiment_fixed_num_spins(
     """Creates an NMR OTOC experiment configuration for a fixed number of spins.
 
     The first ``num_system_spins`` spins form the system and the rest the environment; both
-    circuit builders apply every coupling of the resulting partition. Spin 0 is measured and
-    spin 1 receives the butterfly.
+    circuit builders apply every coupling of the resulting partition under
+    ``H = 2 * pi * (eta_hom * H_hom + eta_het * H_het)``. Spin 0 is measured and spin 1
+    receives the butterfly.
 
     Args:
         num_spins: Number of spins (qubits) to include.
@@ -199,8 +200,8 @@ def make_experiment_fixed_num_spins(
         msmt_id=0,
         msmt_gate=cirq.X,
         bfly_gate=cirq.X,
-        homogeneous_coupling_mat=hom * eta_hom,
-        heterogeneous_coupling_mat=het * eta_het,
+        homogeneous_coupling_mat=hom * (2.0 * np.pi * eta_hom),
+        heterogeneous_coupling_mat=het * (2.0 * np.pi * eta_het),
     )
 
 
@@ -267,8 +268,8 @@ def make_mas_experiment_fixed_num_spins(
         msmt_id=0,
         msmt_gate=cirq.X,
         bfly_gate=cirq.X,
-        homogeneous_coupling_mat=hom * eta_hom,
-        heterogeneous_coupling_mat=het * eta_het,
+        homogeneous_coupling_mat=hom * (2.0 * np.pi * eta_hom),
+        heterogeneous_coupling_mat=het * (2.0 * np.pi * eta_het),
     )
 
 
