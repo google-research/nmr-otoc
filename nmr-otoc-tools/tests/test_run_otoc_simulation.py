@@ -62,14 +62,15 @@ def test_make_experiment_fixed_num_spins() -> None:
 
     experiment = make_experiment_fixed_num_spins(num_spins, indices_full, full_hamiltonian)
 
+    expected_val = 2.0 * np.pi
     assert experiment.homogeneous_coupling_mat.shape == expected_shape
     assert experiment.heterogeneous_coupling_mat.shape == expected_shape
-    assert experiment.homogeneous_coupling_mat[2, 2] == 1.0
-    assert experiment.heterogeneous_coupling_mat[2, 0] == 1.0
+    assert np.isclose(experiment.homogeneous_coupling_mat[2, 2], expected_val)
+    assert np.isclose(experiment.heterogeneous_coupling_mat[2, 0], expected_val)
 
     # Check that indices slicing correctly took [0, 1, 2] part of the full hamiltonian
-    assert np.all(experiment.homogeneous_coupling_mat[:2, :2] == 1.0)
-    assert np.all(experiment.homogeneous_coupling_mat[2:, 2:] == 1.0)
+    assert np.allclose(experiment.homogeneous_coupling_mat[:2, :2], expected_val)
+    assert np.allclose(experiment.homogeneous_coupling_mat[2:, 2:], expected_val)
 
 
 def test_run_parallel_simulation_smoke(sample_spin_data: Path) -> None:
@@ -262,9 +263,28 @@ def test_eta_scaling_changes_experiment() -> None:
     full_hamiltonian = np.ones((num_spins, num_spins))
     np.fill_diagonal(full_hamiltonian, 0.0)
 
-    # Baseline with unit scaling
+    # Baseline with unit scaling multiplies raw couplings by 2*pi
     exp_base = make_experiment_fixed_num_spins(
         num_spins, indices_full, full_hamiltonian, eta_hom=1.0, eta_het=1.0
+    )
+    assert np.isclose(exp_base.homogeneous_coupling_mat[0, 1], 2.0 * np.pi)
+    assert np.isclose(exp_base.heterogeneous_coupling_mat[0, 2], 2.0 * np.pi)
+
+    # eta = 1/(2*pi) leaves the raw couplings unscaled (static and MAS)
+    inv_two_pi = 1.0 / (2.0 * np.pi)
+    exp_unscaled = make_experiment_fixed_num_spins(
+        num_spins, indices_full, full_hamiltonian, eta_hom=inv_two_pi, eta_het=inv_two_pi
+    )
+    assert np.isclose(exp_unscaled.homogeneous_coupling_mat[0, 1], 1.0)
+    assert np.isclose(exp_unscaled.heterogeneous_coupling_mat[0, 2], 1.0)
+
+    mas_full = _random_mas_matrix(num_spins, seed=42)
+    mas_unscaled = make_mas_experiment_fixed_num_spins(
+        num_spins, indices_full, mas_full, eta_hom=inv_two_pi, eta_het=inv_two_pi
+    )
+    np.testing.assert_allclose(mas_unscaled.homogeneous_coupling_mat[:2, :2], mas_full[:2, :2])
+    np.testing.assert_allclose(
+        mas_unscaled.heterogeneous_coupling_mat[:2, 2:], mas_full[:2, 2:].real
     )
 
     # Scale homogeneous only
@@ -377,7 +397,7 @@ def _run_circuit_comparison(
     return val1, val2
 
 
-@pytest.mark.parametrize(("expt_time", "num_steps"), [(0.1, 32), (0.2, 64)])
+@pytest.mark.parametrize(("expt_time", "num_steps"), [(0.015, 32), (0.03, 64)])
 @pytest.mark.parametrize("ham_type", ["all_ones", "random_seeded", "nearest_neighbor"])
 @pytest.mark.parametrize("num_spins", [4, 5, 6])
 def test_compare_otoc_circuits_parametrized(
@@ -531,10 +551,10 @@ def test_create_experiment_complex_dense_accepted(tmp_path: Path) -> None:
     het = experiment.heterogeneous_coupling_mat
     assert np.iscomplexobj(hom)
     assert not np.iscomplexobj(het)
-    np.testing.assert_allclose(hom[:2, :2], 0.5 * full[:2, :2])
-    np.testing.assert_allclose(hom[2:, 2:], 0.5 * full[2:, 2:])
-    np.testing.assert_allclose(het[:2, 2:], 2.0 * full[:2, 2:].real)
-    np.testing.assert_allclose(het[2:, :2], 2.0 * full[2:, :2].real)
+    np.testing.assert_allclose(hom[:2, :2], 2.0 * np.pi * 0.5 * full[:2, :2])
+    np.testing.assert_allclose(hom[2:, 2:], 2.0 * np.pi * 0.5 * full[2:, 2:])
+    np.testing.assert_allclose(het[:2, 2:], 2.0 * np.pi * 2.0 * full[:2, 2:].real)
+    np.testing.assert_allclose(het[2:, :2], 2.0 * np.pi * 2.0 * full[2:, :2].real)
     assert np.all(hom[:2, 2:] == 0.0)
     assert np.all(het[:2, :2] == 0.0)
     assert np.all(het[2:, 2:] == 0.0)
@@ -685,7 +705,7 @@ def test_phased_dq_pair_matches_exact_evolution(seed: int) -> None:
 
     forward, _ = make_phased_dq_components(experiment, t, 1, qubits)
 
-    exact = _evolve(_mas_hamiltonian_matrix(hom, np.zeros((2, 2))), t)
+    exact = _evolve(_mas_hamiltonian_matrix(2.0 * np.pi * hom, np.zeros((2, 2))), t)
     assert np.isclose(_overlap(forward.unitary(qubit_order=qubits), exact), 1.0, atol=1e-10)
 
 
@@ -695,7 +715,7 @@ def test_phased_dq_components_follow_exp_minus_iht_convention() -> None:
     Haar-averaged OTOCs are unchanged under H -> -H and H -> H*, so this sign and phase
     convention can only be checked on the unitary itself.
     """
-    num_spins, t, num_steps = 4, 0.3, 100
+    num_spins, t, num_steps = 4, 0.05, 100
     full = _random_mas_matrix(num_spins, seed=7)
     experiment = make_mas_experiment_fixed_num_spins(num_spins, np.arange(num_spins), full)
     qubits = cirq.LineQubit.range(num_spins)
@@ -718,7 +738,7 @@ def test_dense_builder_matches_exact_evolution_for_real_couplings(num_system_spi
     With ``num_system_spins=3`` the system-system couplings beyond the (measurement, butterfly)
     pair and the couplings of spin 2 to the bath must all be applied.
     """
-    num_spins, t, num_steps = 4, 0.3, 100
+    num_spins, t, num_steps = 4, 0.05, 100
     full = _hamiltonian_random(num_spins, seed=11)
     experiment = make_experiment_fixed_num_spins(
         num_spins, np.arange(num_spins), full, num_system_spins=num_system_spins
@@ -743,7 +763,7 @@ def test_dense_builder_gate_sequence_for_default_partition() -> None:
     step, butterfly = make_otoc_components2(experiment, dt, 1, q)
 
     def alpha(coupling: float, sign: int = 1) -> float:
-        return 2 * sign * (coupling * dt) / np.pi
+        return 2 * sign * (2.0 * np.pi * coupling * dt) / np.pi
 
     expected = cirq.Circuit(
         cirq.Moment(
@@ -793,7 +813,7 @@ def test_dense_and_swap_network_agree_for_three_system_spins() -> None:
     experiment = make_experiment_fixed_num_spins(
         num_spins, np.arange(num_spins), full, num_system_spins=3
     )
-    val1, val2 = _run_circuit_comparison(experiment, num_spins, 0.2, 64)
+    val1, val2 = _run_circuit_comparison(experiment, num_spins, 0.03, 64)
     assert np.isclose(val1, val2, atol=1e-3)
 
 
