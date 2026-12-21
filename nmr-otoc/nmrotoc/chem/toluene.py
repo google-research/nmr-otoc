@@ -151,7 +151,7 @@ def run_dream_2_otoc(
     rf_std: Optional[float] = 0,
     num_repetitions=1,
 ):
-    """Runs the DREAM-2 sequence to generate an OTOC
+    r"""Runs the DREAM-2 sequence to generate an OTOC
 
     We calculate Trace[M U* B U M U* B U] where U is the evolution generated
     by the DREAM-2 sequence - this is approximated by time evolution

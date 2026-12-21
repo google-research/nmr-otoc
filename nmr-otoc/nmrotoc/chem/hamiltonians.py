@@ -220,14 +220,14 @@ def of_nmr_ham_from_matrices(het, hom):
 
 def of_dq_ham_from_matrices(het, hom):
     """
-    Constructs the NMR Hamiltonian as an OpenFermion QubitOperator from homogeneous and heterogeneous coupling matrices.
+    Constructs the double-quantum Hamiltonian as an OpenFermion QubitOperator from homogeneous and heterogeneous coupling matrices.
 
     Args:
         het: The heterogeneous coupling matrix.
         hom: The homogeneous coupling matrix.
 
     Returns:
-        An OpenFermion QubitOperator representing the NMR Hamiltonian.
+        An OpenFermion QubitOperator representing the double-quantum Hamiltonian.
     """
 
     num_atoms = het.shape[0]
@@ -238,12 +238,12 @@ def of_dq_ham_from_matrices(het, hom):
             # Add homogeneous coupling terms
             coupling = hom[i, j]
             if coupling != 0:
-                hamiltonian += QubitOperator(f"X{i} X{j}", coupling) - QubitOperator(
-                    f"Y{i} Y{j}", coupling
+                hamiltonian += QubitOperator(f"Y{i} Y{j}", coupling) - QubitOperator(
+                    f"X{i} X{j}", coupling
                 )
             # Add heterogeneous coupling terms
             coupling = het[i, j]
             if coupling != 0:
-                hamiltonian += 2 * QubitOperator(f"Z{i} Z{j}", coupling)
+                hamiltonian += QubitOperator(f"Z{i} Z{j}", coupling)
 
     return hamiltonian

@@ -19,7 +19,7 @@ def fsimgate_to_three_czs(gate, check=False):
     def phxz(x, a, z):
         return cirq.PhasedXZGate(x_exponent=x, axis_phase_exponent=a, z_exponent=z)
 
-    # Implement np.exp(1j * [rx * XX + ry * YY + rz * ZZ])
+    # Implement np.exp(-1j * [x * XX + y * YY + z * ZZ])
     weyl_piece = cirq.Circuit(
         [
             cirq.S(q1),

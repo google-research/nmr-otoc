@@ -63,7 +63,7 @@ def dipolar_gate_fsim(dt, q0, q1, het, hom, swap=False, tol=1e-5):
         q0, q1: The qubits to apply the gate to.
         dt: The time step.
         het: The strength of the ZZ interaction (heterogeneous coupling).
-        hom: The strength of the XX-YY interaction (homogeneous coupling).
+        hom: The strength of the XX+YY interaction (homogeneous coupling).
         swap: A boolean flag. If True, a SWAP gate is compiled into the FSimGate.
     """
     phi = dt * het

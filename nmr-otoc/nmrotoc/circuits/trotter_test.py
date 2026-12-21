@@ -18,17 +18,21 @@ from nmrotoc.dataclasses import (
     ProductFormulaObj,
 )
 from nmrotoc.circuits.trotter import (
+    first_order_randomized_trotterize,
     first_order_trotterize_dq_hamiltonian,
     first_order_trotterize_xzy_dq_hamiltonian,
     mixed_times_trotterize_xzy_dq_hamiltonian,
     make_product_formula_swap_network_dq_hamiltonian,
+    make_product_formula_swap_network_two_term_split,
     make_product_formula_xzy_dq_hamiltonian,
+    make_trotter_steps_ordered,
     sorting_circuit,
     compile_nested_product_formula,
     _create_swap_network_dq_step,
     _create_xzy_dq_step,
 )
 from nmrotoc.circuits.otocs import make_butterfly_circuit
+from nmrotoc.math.operators import construct_dq_hamiltonian_matrix
 from nmrotoc.scripts.run_scripts import calculate_unitary_trotter_error
 
 I = np.array([[1, 0], [0, 1]])
@@ -773,4 +777,77 @@ class TestXZYProductFormula(unittest.TestCase):
             first_order_trotterize_xzy_dq_hamiltonian(experiment, time=1.0, num_steps=2)
         with self.assertRaises(NotImplementedError):
             mixed_times_trotterize_xzy_dq_hamiltonian(experiment, dts=[0.1, 0.2])
+
+
+class TestDQExpMinusIHTConvention(unittest.TestCase):
+    """Verifies exp(-iHt) unitary sign convention on additional Trotter paths."""
+
+    def setUp(self):
+        self.qubits = cirq.LineQubit.range(3)
+        self.hom = np.array([[0.0, 0.35, -0.2], [0.35, 0.0, 0.4], [-0.2, 0.4, 0.0]])
+        self.het = np.array([[0.0, 0.25, 0.3], [0.25, 0.0, -0.15], [0.3, -0.15, 0.0]])
+        self.onsite = np.array([0.3, -0.25, 0.2])
+        self.time = 0.25
+        self.num_steps = 20
+
+    def _assert_matches_exp_minus_iht(self, u_circ, h_mat):
+        dim = 2 ** len(self.qubits)
+        u_minus = scipy.linalg.expm(-1j * self.time * h_mat)
+        u_plus = scipy.linalg.expm(1j * self.time * h_mat)
+        fid_minus = abs(np.trace(u_circ.conj().T @ u_minus)) / dim
+        fid_plus = abs(np.trace(u_circ.conj().T @ u_plus)) / dim
+        self.assertGreater(fid_minus, 0.999)
+        self.assertLess(fid_plus, 0.95)
+
+    def test_swap_network_xyyx_and_onsite_sign(self):
+        experiment = NMROTOCExperiment(
+            homogeneous_coupling_mat=self.hom,
+            heterogeneous_coupling_mat=self.het,
+            onsite_vector=self.onsite,
+            xyyx_flag=True,
+        )
+        trotter_obj = first_order_trotterize_dq_hamiltonian(
+            experiment, self.time, self.num_steps
+        )
+        circuit, qubit_id_refs = make_product_formula_swap_network_dq_hamiltonian(
+            trotter_obj, self.qubits
+        )
+        self.assertEqual([qubit_id_refs[i] for i in range(3)], self.qubits)
+        h_mat = construct_dq_hamiltonian_matrix(
+            self.hom, self.het, z_vector=self.onsite, xyyx_flag=True
+        )
+        self._assert_matches_exp_minus_iht(
+            circuit.unitary(qubit_order=self.qubits), h_mat
+        )
+
+    def test_swap_network_two_term_split_sign(self):
+        experiment = NMROTOCExperiment(
+            homogeneous_coupling_mat=self.hom,
+            heterogeneous_coupling_mat=self.het,
+        )
+        trotter_obj = first_order_trotterize_dq_hamiltonian(
+            experiment, self.time, self.num_steps
+        )
+        circuit, qubit_id_refs = make_product_formula_swap_network_two_term_split(
+            trotter_obj, self.qubits
+        )
+        self.assertEqual([qubit_id_refs[i] for i in range(3)], self.qubits)
+        h_mat = construct_dq_hamiltonian_matrix(self.hom, self.het)
+        self._assert_matches_exp_minus_iht(
+            circuit.unitary(qubit_order=self.qubits), h_mat
+        )
+
+    def test_ordered_trotter_steps_sign(self):
+        experiment = NMROTOCExperiment(
+            homogeneous_coupling_mat=self.hom,
+            heterogeneous_coupling_mat=self.het,
+        )
+        trotter_obj = first_order_randomized_trotterize(
+            experiment, self.time, self.num_steps, seed=0
+        )
+        circuit = make_trotter_steps_ordered(trotter_obj, self.qubits)
+        h_mat = construct_dq_hamiltonian_matrix(self.hom, self.het)
+        self._assert_matches_exp_minus_iht(
+            circuit.unitary(qubit_order=self.qubits), h_mat
+        )
 

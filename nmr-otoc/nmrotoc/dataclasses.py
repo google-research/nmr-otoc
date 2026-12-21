@@ -229,7 +229,7 @@ class NMROTOCExperiment(SelfSavingClass):
     """Vector containing any onsite interactions to be added"""
 
     xyyx_flag: bool = False
-    """Flag whether homogeneous evolution is by an XX - YY (DREAM-2) or XY + YX
+    """Flag whether homogeneous evolution is by a YY - XX (DREAM-2) or XY + YX
     (DREAM-1) term"""
 
     homogeneous_coupling_mat: np.ndarray = None  # type: ignore
