@@ -85,16 +85,16 @@ class TimeEvolutionGate(cirq.Gate):
                     for term, amp in hamiltonian_decomposed[(qid,)].items():
                         generator = make_cirq_paulistring_from_of_term(term, qubits)
                         time = amp * self.dt / (num_divisions[qid] * self.n_trotter)
-                        circuit.append(generator ** (-2 * time / np.pi))
+                        circuit.append(generator ** (2 * time / np.pi))
                 for term, amp in hamiltonian_decomposed[tup].items():
                     generator = make_cirq_paulistring_from_of_term(term, qubits)
                     time = amp * self.dt / self.n_trotter
-                    circuit.append(generator ** (-2 * time / np.pi))
+                    circuit.append(generator ** (2 * time / np.pi))
         return circuit
 
     def _circuit_diagram_info_(self, args):
         return [
-            "exp[i*{}*{}]".format(self.name, self.dt) for i in range(self.num_qubits())
+            "exp[-i*{}*{}]".format(self.name, self.dt) for i in range(self.num_qubits())
         ]
 
 
@@ -107,11 +107,11 @@ def pulse_with_time_evolution(
 ):
     """Applies a pulse with constant background time evolution
 
-    Assuming that a pulse intends to apply a rotation exp(i*theta*V)
+    Assuming that a pulse intends to apply a rotation exp(-i*theta*V)
     in time t_p, this calculates the amplitude a = theta / t_p,
     and then returns the unitary
 
-    U = exp(i * t_p * (H_0 + a * V))
+    U = exp(-i * t_p * (H_0 + a * V))
 
     Args:
         background_H: H_0
@@ -143,7 +143,7 @@ def make_pulsed_scheme_circuit(
     """Constructs a cirq.Circuit representation of a realistic pulse scheme
 
     The circuit takes the form
-    prod_j exp(i * t_j * (H_0 + a_j * V_j))
+    prod_j exp(-i * t_j * (H_0 + a_j * V_j))
 
     where H_0 is a background Hamiltonian, t_j is the jth pulse time, V_j is
     the jth pulse generator, and a_j is the jth pulse amplitude, calculated

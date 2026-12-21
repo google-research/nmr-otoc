@@ -49,7 +49,7 @@ def test_dipolar_gate():
         onsite_term = onsite_0 * IZ + onsite_1 * ZI
         H = dipolar_term + H_term + onsite_term
 
-        U_target = scipy.linalg.expm(1j * H)
+        U_target = scipy.linalg.expm(-1j * H)
         U_target = U_target / U_target[0, 0]
 
         assert abs(np.trace(unitary.conj().T @ U_target) - 4) < 1e-6
@@ -72,8 +72,8 @@ def test_dq_gate_fsim():
     XX = np.kron(X, X)
     YY = np.kron(Y, Y)
     ZZ = np.kron(Z, Z)
-    expected_matrix = scipy.linalg.expm(1j * dt * hom * (XX - YY)) @ scipy.linalg.expm(
-        1j * dt * het * ZZ
+    expected_matrix = scipy.linalg.expm(-1j * dt * hom * (XX - YY)) @ scipy.linalg.expm(
+        -1j * dt * het * ZZ
     )
     expected_matrix = expected_matrix * np.exp(-1j * np.angle(expected_matrix[0, 0]))
     actual_matrix = cirq.unitary(circuit)
@@ -82,8 +82,8 @@ def test_dq_gate_fsim():
 
     # Test with swap = True
     circuit = dq_gate_fsim(dt, q0, q1, het, hom, swap=True)
-    expected_matrix = scipy.linalg.expm(1j * dt * hom * (XX - YY)) @ scipy.linalg.expm(
-        1j * dt * het * ZZ
+    expected_matrix = scipy.linalg.expm(-1j * dt * hom * (XX - YY)) @ scipy.linalg.expm(
+        -1j * dt * het * ZZ
     )
     # Apply SWAP to the expected matrix
     swap_matrix = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])

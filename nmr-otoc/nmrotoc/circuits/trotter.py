@@ -154,19 +154,19 @@ def _create_swap_network_dq_step(
             # Add z-phases if present
             if z_mat is not None:
                 z0, z1 = z_mat[i0, i1]
-                gate0 = cirq.rz(-z0 * 2).on(q0)
-                gate1 = cirq.rz(-z1 * 2).on(q1)
+                gate0 = cirq.rz(z0 * 2).on(q0)
+                gate1 = cirq.rz(z1 * 2).on(q1)
                 single_step.append([gate0, gate1])
 
             if xyyx_flag:
-                single_step.append(cirq.rz(-np.pi / 2).on(q0))
+                single_step.append(cirq.rz(np.pi / 2).on(q0))
 
             # Make gate (n.b. this is a composite gate) and add to circuit
             gate = dq_gate_fsim(1, q0, q1, het, -hom, swap=True)
             single_step.append(gate)
 
             if xyyx_flag:
-                single_step.append(cirq.rz(np.pi / 2).on(q1))
+                single_step.append(cirq.rz(-np.pi / 2).on(q1))
 
             # Update qubit-spin mapping
             qubit_id_refs[q0] = i1
@@ -282,7 +282,7 @@ def make_product_formula_swap_network_dq_hamiltonian(
     """Compiles K Trotter steps for a dipolar Hamiltonian on a linear chain.
 
     Each step utilizes a swap network, and implements
-    prod_{j,k}exp(iH_{r,j,k}c_{r,j,k}), where H_{r,j,k} is a dipolar Hamiltonian
+    prod_{j,k}exp(-iH_{r,j,k}c_{r,j,k}), where H_{r,j,k} is a dipolar Hamiltonian
     and the coefficient c_{r,j,k} is found in trotter_obj.homogeneous_step_mats
     and trotter_obj.heterogeneous_step_mats.
 
@@ -377,7 +377,7 @@ def make_product_formula_swap_network_two_term_split(
     """Compiles K Trotter steps for a dipolar Hamiltonian on a linear chain.
 
     Each step utilizes a swap network, and implements
-    prod_{j,k}exp(iH_{r,j,k}c_{r,j,k}), where H_{r,j,k} is a dipolar Hamiltonian
+    prod_{j,k}exp(-iH_{r,j,k}c_{r,j,k}), where H_{r,j,k} is a dipolar Hamiltonian
     and the coefficient c_{r,j,k} is found in trotter_obj.homogeneous_step_mats
     and trotter_obj.heterogeneous_step_mats.
 
@@ -451,7 +451,7 @@ def make_product_formula_swap_network_two_term_split(
             qubits,
             layers,
             qubit_id_refs,
-            trotter_obj.homogeneous_step_mats[k],
+            -trotter_obj.homogeneous_step_mats[k],
             np.zeros_like(trotter_obj.homogeneous_step_mats[k]),
             return_pairs=return_pairs,
         )
@@ -481,7 +481,7 @@ def make_product_formula_swap_network_two_term_split(
             qubits,
             layers,
             qubit_id_refs,
-            -trotter_obj.homogeneous_step_mats[k],
+            trotter_obj.homogeneous_step_mats[k],
             np.zeros_like(trotter_obj.homogeneous_step_mats[k]),
             return_pairs=return_pairs,
         )
@@ -653,7 +653,7 @@ def make_trotter_steps_ordered(
             hom = trotter_circuit_obj.homogeneous_step_mats[k][i0, i1]
             het = trotter_circuit_obj.heterogeneous_step_mats[k][i0, i1]
 
-            step_circuit.append(dq_gate_fsim(1, q0, q1, het, hom, swap=False))
+            step_circuit.append(dq_gate_fsim(1, q0, q1, het, -hom, swap=False))
 
         step_circuit = cirq.merge_single_qubit_gates_to_phxz(step_circuit)
         step_circuit = cirq.align_right(step_circuit)
@@ -949,10 +949,8 @@ def first_order_trotterize_xzy_dq_hamiltonian(
     of the given double quantum Hamiltonian for a fixed time and number of Trotter steps.
 
     Convention: the resulting circuit approximates exp(-i H t) with
-    H = sum_hom D_ij (Y_i Y_j - X_i X_j) + sum_het D_ij Z_i Z_j. Note that
-    nmrotoc.math.operators.calculate_true_unitary uses exp(+i H t) and the swap-network
-    dq_gate_fsim implements exp(+i dt [hom (XX - YY) + het ZZ]); these conventions give
-    identical X/X OTOCs but differ at the level of unitaries and states.
+    H = sum_hom D_ij (Y_i Y_j - X_i X_j) + sum_het D_ij Z_i Z_j, matching
+    nmrotoc.math.operators.calculate_true_unitary and the swap-network builders.
 
     Args:
         experiment: NMROTOCExperiment object containing the Hamiltonian information.

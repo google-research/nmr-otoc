@@ -118,7 +118,7 @@ def construct_nmr_hamiltonian_matrix(
 
 def calculate_true_unitary(H_mat: np.ndarray, time: float):
     """Calculates the true unitary evolution."""
-    U_true = scipy.linalg.expm(1j * time * H_mat)
+    U_true = scipy.linalg.expm(-1j * time * H_mat)
     return U_true
 
 

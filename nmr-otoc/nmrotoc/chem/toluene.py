@@ -156,7 +156,7 @@ def run_dream_2_otoc(
     We calculate Trace[M U* B U M U* B U] where U is the evolution generated
     by the DREAM-2 sequence - this is approximated by time evolution
 
-    U = \prod_j exp(i H_j t), where H_j = H + V_j for V_j an RF pulse.
+    U = \prod_j exp(-i H_j t), where H_j = H + V_j for V_j an RF pulse.
 
     ***Be careful with units with Hamiltonian data, this assumes
     Pauli operators instead of spin operators and rad s^-1 units, so compared

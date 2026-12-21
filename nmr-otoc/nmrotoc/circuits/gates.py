@@ -17,7 +17,7 @@ SWAP = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
 
 
 def dq_gate_fsim(dt, q0, q1, het, hom, swap=False, tol=1e-5):
-    """Implements the gate exp(i * dt * hom * (XX - YY)) * exp(i * dt * het * ZZ)
+    """Implements the gate exp(-i * dt * hom * (XX - YY)) * exp(-i * dt * het * ZZ)
     using a single FSimGate and single-qubit rotations. Optionally includes a SWAP gate.
 
     Args:
@@ -27,8 +27,8 @@ def dq_gate_fsim(dt, q0, q1, het, hom, swap=False, tol=1e-5):
         hom: The strength of the XX-YY interaction (homogeneous coupling).
         swap: A boolean flag. If True, a SWAP gate is compiled into the FSimGate.
     """
-    phi = dt * het
-    theta = dt * hom
+    phi = -dt * het
+    theta = -dt * hom
 
     # Adjust theta and phi for the swap
     if swap:
@@ -56,7 +56,7 @@ def dq_gate_fsim(dt, q0, q1, het, hom, swap=False, tol=1e-5):
     return circuit
 
 def dipolar_gate_fsim(dt, q0, q1, het, hom, swap=False, tol=1e-5):
-    """Implements the gate exp(i * dt * hom * (XX + YY)) * exp(i * dt * het * ZZ)
+    """Implements the gate exp(-i * dt * hom * (XX + YY)) * exp(-i * dt * het * ZZ)
     using a single FSimGate and single-qubit rotations. Optionally includes a SWAP gate.
 
     Args:

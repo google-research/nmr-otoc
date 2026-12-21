@@ -83,7 +83,7 @@ class TestZStepMats(unittest.TestCase):
             for i in range(num_qubits):
                 h_exact += QubitOperator(f"Z{i}", onsite_vector[i])
             h_exact_mat = get_sparse_operator(h_exact, n_qubits=num_qubits).todense()
-            exact_unitary = scipy.linalg.expm(1j * time * h_exact_mat)
+            exact_unitary = scipy.linalg.expm(-1j * time * h_exact_mat)
             print(
                 (exact_unitary * np.exp(-1j * np.angle(exact_unitary[0, 0]))).round(3)
             )
