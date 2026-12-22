@@ -1638,7 +1638,7 @@ class TestTimeEvolutionGateDecompose(unittest.TestCase):
         # Calculate the target unitary using exact diagonalization
         ham_mat = get_sparse_operator(hamiltonian, n_qubits=num_qubits).todense()
         print(hamiltonian)
-        target_unitary = scipy.linalg.expm(1j * dt * ham_mat)
+        target_unitary = scipy.linalg.expm(-1j * dt * ham_mat)
 
         assert np.abs(np.abs(np.trace(target_unitary)) - target_unitary.shape[0]) > 1e-2
         assert (
@@ -1679,7 +1679,7 @@ class TestTimeEvolutionGateDecompose(unittest.TestCase):
 
         # Calculate the target unitary using exact diagonalization
         ham_mat = get_sparse_operator(hamiltonian, n_qubits=num_qubits).todense()
-        target_unitary = scipy.linalg.expm(1j * dt * ham_mat)
+        target_unitary = scipy.linalg.expm(-1j * dt * ham_mat)
 
         assert np.abs(np.abs(np.trace(target_unitary)) - target_unitary.shape[0]) > 1e-2
         assert (

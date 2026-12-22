@@ -30,67 +30,11 @@ num_qubits = 2
 hom = np.array([[0, 1], [1, 0]])
 het = np.array([[0, 2], [2, 0]])
 
-def test_construct_dq_hamiltonian_matrix():
-    # Test case 1: Basic test with 2 qubits
-    hom = np.array([[0, 1], [1, 0]])
-    het = np.array([[0, 0], [0, 0]])
-    z_vector = np.array([0, 0])
-    expected_matrix = np.array([[0, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 0]])
-    calculated_matrix = construct_dq_hamiltonian_matrix(
-        hom, het, z_vector, xyyx_flag=False
-    )
-    assert np.allclose(calculated_matrix, expected_matrix)
-
-    # Test case 2: 3 qubits with xyyx_flag = False
-    num_qubits = 3
-    hom = np.random.rand(num_qubits, num_qubits)
-    hom = (hom + hom.T) / 2  # Ensure symmetry
-    het = np.random.rand(num_qubits, num_qubits)
-    het = (het + het.T) / 2  # Ensure symmetry
-    z_vector = np.random.rand(num_qubits)
-
-    # Construct the Hamiltonian using QubitOperator for comparison
-    expected_H = QubitOperator()
-    for i in range(num_qubits):
-        expected_H += z_vector[i] * QubitOperator(f"Z{i}")
-        for j in range(i + 1, num_qubits):
-            expected_H += hom[i, j] * (
-                QubitOperator(f"X{i} Y{j}") + QubitOperator(f"Y{i} X{j}")
-            )
-            expected_H += het[i, j] * QubitOperator(f"Z{i} Z{j}")
-    expected_matrix = expected_H.get_matrix(num_qubits=num_qubits)
-    calculated_matrix = construct_dq_hamiltonian_matrix(
-        hom, het, z_vector, xyyx_flag=False
-    )
-    assert np.allclose(calculated_matrix, expected_matrix)
-
-    # Test case 3: 3 qubits with xyyx_flag = True
-    expected_H = QubitOperator()
-    for i in range(num_qubits):
-        expected_H += z_vector[i] * QubitOperator(f"Z{i}")
-        for j in range(i + 1, num_qubits):
-            expected_H += hom[i, j] * (
-                QubitOperator(f"X{i} X{j}") - QubitOperator(f"Y{i} Y{j}")
-            )
-            expected_H += het[i, j] * QubitOperator(f"Z{i} Z{j}")
-    expected_matrix = expected_H.get_matrix(num_qubits=num_qubits)
-    calculated_matrix = construct_dq_hamiltonian_matrix(
-        hom, het, z_vector, xyyx_flag=True
-    )
-    assert np.allclose(calculated_matrix, expected_matrix)
-
-    # Test case 4: Test with zero matrices
-    hom = np.zeros((2, 2))
-    het = np.zeros((2, 2))
-    calculated_matrix = construct_dq_hamiltonian_matrix(hom, het, xyyx_flag=True)
-    assert np.allclose(calculated_matrix, np.zeros((4, 4)))
-
-
 
 def test_construct_dq_hamiltonian_matrix():
     H_mat = construct_dq_hamiltonian_matrix(hom, het)
     expected_H = (
-        QubitOperator("X0 X1") - QubitOperator("Y0 Y1") + 2 * QubitOperator("Z0 Z1")
+        QubitOperator("Y0 Y1") - QubitOperator("X0 X1") + 2 * QubitOperator("Z0 Z1")
     )
     expected_H_mat = get_sparse_operator(expected_H, n_qubits=num_qubits).todense()
     np.testing.assert_array_almost_equal(H_mat, expected_H_mat)

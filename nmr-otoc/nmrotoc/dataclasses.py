@@ -229,17 +229,17 @@ class NMROTOCExperiment(SelfSavingClass):
     """Vector containing any onsite interactions to be added"""
 
     xyyx_flag: bool = False
-    """Flag whether homogeneous evolution is by an XX - YY (DREAM-2) or XY + YX
+    """Flag whether homogeneous evolution is by a YY - XX (DREAM-2) or XY + YX
     (DREAM-1) term"""
 
     homogeneous_coupling_mat: np.ndarray = None  # type: ignore
-    """Matrix for same-spin dipolar couplings. These will couple with an exp(idt * h *
-    [XX-YY]) interaction."""
+    """Matrix for same-spin dipolar couplings. These will couple with an exp(-idt * h *
+    [YY-XX]) interaction."""
 
     heterogeneous_coupling_mat: np.ndarray = None  # type: ignore
     """Matrix for different-spin dipolar couplings. Due to the strong background magnetic
     field (chemical shifts between different spins are usually many MHz) these
-    experience almost exclusively a ZZ interaction exp(idt * g * ZZ)."""
+    experience almost exclusively a ZZ interaction exp(-idt * g * ZZ)."""
 
     homogeneous_J_coupling_mat: np.ndarray = None  # type: ignore
     """Matrix for same-spin J-couplings. These couple with a Heisenberg-like interaction"""
