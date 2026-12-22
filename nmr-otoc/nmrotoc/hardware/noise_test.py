@@ -1,16 +1,18 @@
 # Copyright 2026 Google LLC
 # SPDX-License-Identifier: BSD-3-Clause-Clear
 
+import warnings
+
 import cirq
 import numpy as np
 import pytest
 
 import nmrotoc.hardware.noise as noise
 
-# The rules from the RCS noise-model debugging (readout error before the measurement,
-# T1 damping 1 - exp(-t / T1)), the extension for OTOC circuits (coherent errors fixed per
-# unique gate, noiseless virtual Z gates, idle dephasing) and the readout flip rate in a
-# simulation.
+# The tests pin the conventions of the model: readout error before the measurement, T1
+# damping 1 - exp(-t / T1), coherent errors fixed per unique gate, noiseless virtual Z
+# gates, idle dephasing, the depolarizing channel as the remainder of the measured error,
+# the checks of the inputs, and the readout flip rate in a simulation.
 
 QUBITS = cirq.LineQubit.range(2)
 
@@ -172,8 +174,8 @@ def test_calibration_parameters():
     cz = cirq.Circuit(cirq.CZ(*QUBITS))
     wide = noise.paper_noise_model(QUBITS, "cz", seed=3, z_phase_sigma_rad=0.5)
     narrow = noise.paper_noise_model(QUBITS, "cz", seed=3)
-    z_wide = [op.gate._rads for op in _ops(wide, cz) if isinstance(op.gate, cirq.Rz)]
-    z_narrow = [op.gate._rads for op in _ops(narrow, cz) if isinstance(op.gate, cirq.Rz)]
+    z_wide = [op.gate.exponent for op in _ops(wide, cz) if isinstance(op.gate, cirq.Rz)]
+    z_narrow = [op.gate.exponent for op in _ops(narrow, cz) if isinstance(op.gate, cirq.Rz)]
     np.testing.assert_allclose(
         np.array(z_wide), 100 * np.array(z_narrow)
     )  # same draws, sigma 0.5 vs 0.005
@@ -186,9 +188,9 @@ def test_calibration_parameters():
         }
 
     assert damped(narrow) == set()  # both qubits are busy
-    assert damped(
-        noise.paper_noise_model(QUBITS, "cz", seed=3, decoherence_during_gates=True)
-    ) == set(QUBITS)
+    with pytest.warns(UserWarning, match="decay during a two-qubit moment"):
+        during_gates = noise.paper_noise_model(QUBITS, "cz", seed=3, decoherence_during_gates=True)
+    assert damped(during_gates) == set(QUBITS)
 
     # Arbitrary round values, not those of a device: the test only checks that an override reaches the model.
     short = noise.paper_noise_model(QUBITS, seed=3, t2_by_qubit={QUBITS[0]: 50e-6})
@@ -290,12 +292,144 @@ def test_depolarizing_error_is_what_the_other_channels_leave(during_gates):
 
 def test_no_depolarizing_channel_when_the_decay_alone_exceeds_the_error():
     short = {q: 2e-6 for q in QUBITS}
-    model = noise.paper_noise_model(
-        QUBITS, seed=3, decoherence_during_gates=True, t2_by_qubit=short
-    )
+    with pytest.warns(UserWarning, match="1 of 1 qubit pairs"):
+        model = noise.paper_noise_model(
+            QUBITS, seed=3, decoherence_during_gates=True, t2_by_qubit=short
+        )
     ops = _ops(model, cirq.Circuit(cirq.CZ(*QUBITS)), QUBITS)
     assert not any(isinstance(op.gate, cirq.DepolarizingChannel) for op in ops)
     assert noise.OTOCNoiseModel._remaining_error(0.01, 0.0) == 0.0  # no division by zero
+
+
+def test_cz_gate_set_warns_when_the_default_moment_is_too_long_for_its_error():
+    """92 ns of decay exceed the error of the CZ gate; a shorter moment leaves a remainder."""
+    cz = cirq.Circuit(cirq.CZ(*QUBITS))
+    with pytest.warns(UserWarning, match="92 ns exceeds the error of the two-qubit gate"):
+        long = noise.paper_noise_model(QUBITS, "cz", seed=3, decoherence_during_gates=True)
+    assert not any(isinstance(op.gate, cirq.DepolarizingChannel) for op in _ops(long, cz))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # none of these models has a gate with too much decay
+        noise.paper_noise_model(QUBITS, "cz", seed=3)
+        noise.paper_noise_model(QUBITS, "fsim", seed=3, decoherence_during_gates=True)
+        short = noise.paper_noise_model(
+            QUBITS, "cz", seed=3, decoherence_during_gates=True, two_qubit_moment_s=30e-9
+        )
+    ops = _ops(short, cz)
+    (depolarizing,) = [op.gate.p for op in ops if isinstance(op.gate, cirq.DepolarizingChannel)]
+    fidelity = (1 - depolarizing) * short._coherent_entry(cz[0].operations[0])[1]
+    for q in QUBITS:
+        decay = [op.gate for op in ops if op.qubits == (q,) and not cirq.has_unitary(op)]
+        assert len(decay) == 2  # amplitude and phase damping
+        fidelity *= _process_fidelity(*decay)
+    assert fidelity == pytest.approx(1 - short.two_errors[(QUBITS[0], QUBITS[1])], abs=1e-12)
+
+
+def test_two_qubit_moment_duration():
+    """The duration sets the decay per two-qubit moment; single-qubit moments keep their 25 ns."""
+    default = noise.paper_noise_model(QUBITS, seed=1)
+    assert default.single_qubit_moment_fraction == 25 / 92
+    short = noise.paper_noise_model(QUBITS, "cz", seed=1, two_qubit_moment_s=30e-9)
+    assert short.idle_gammas[QUBITS[0]] == pytest.approx(1 - np.exp(-30e-9 / 114.8e-6))
+    assert short.single_qubit_moment_fraction == pytest.approx(25 / 30)
+    ops = _ops(short, cirq.Circuit(cirq.X(QUBITS[0])), QUBITS)
+    (gamma,) = [op.gate.gamma for op in ops if isinstance(op.gate, cirq.AmplitudeDampingChannel)]
+    assert gamma == pytest.approx(1 - np.exp(-25e-9 / 114.8e-6))
+    for duration in (0.0, -30e-9, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="two-qubit moment"):
+            noise.paper_noise_model(QUBITS, two_qubit_moment_s=duration)
+
+
+@pytest.mark.parametrize("gate_set", ["FSIM", "iswap", ""])
+def test_unknown_gate_set_is_rejected(gate_set):
+    with pytest.raises(ValueError, match="gate_set"):
+        noise.paper_noise_model(QUBITS, gate_set)
+
+
+def test_nan_is_rejected():
+    """NaN fails every comparison, so it would pass range checks and remove an error silently."""
+    nan = float("nan")
+    for arguments in ({"t1_by_qubit": {QUBITS[0]: nan}}, {"t2_by_qubit": {QUBITS[1]: nan}}):
+        with pytest.raises(ValueError, match="positive"):
+            noise.paper_noise_model(QUBITS, **arguments)
+    for name in ("single_qubit_error", "two_qubit_error", "readout_error"):
+        with pytest.raises(ValueError):
+            noise.paper_noise_model(QUBITS, **{name: nan})
+    for name in ("coherent_sigma_rad", "z_phase_sigma_rad"):
+        with pytest.raises(ValueError, match="NaN"):
+            noise.paper_noise_model(QUBITS, **{name: nan})
+    errors = {
+        name: {}
+        for name in (
+            "single_errors",
+            "two_errors",
+            "zero_measurement_error",
+            "one_measurement_error",
+            "idle_gammas",
+        )
+    }
+    noise.OTOCNoiseModel(**errors, seed=1)
+    for name in (*errors, "idle_dephasing"):
+        with pytest.raises(ValueError, match="NaN"):
+            noise.OTOCNoiseModel(**{**errors, name: {QUBITS[0]: nan}}, seed=1)
+    with pytest.raises(ValueError, match="NaN"):
+        noise.OTOCNoiseModel(**errors, single_qubit_moment_fraction=nan, seed=1)
+
+
+def test_gate_key_does_not_split_a_gate_at_zero_or_pi():
+    """Angles just below and above 0, and just below pi and at pi (stored as -pi), are one gate."""
+    a, b = QUBITS
+    pair = (a, b)
+    keys = [
+        noise._gate_key(cirq.FSimGate(theta, phi).on(a, b))
+        for theta in (0.0, -1e-12, 1e-12)
+        for phi in (np.pi, np.pi - 1e-12, -np.pi + 1e-12)
+    ]
+    # The repr of the key seeds the error, and repr(-0.0) differs from repr(0.0).
+    assert {repr(key) for key in keys} == {repr(("FSim", 0.0, -3.141592654, pair))}
+    model = noise.paper_noise_model(QUBITS, seed=5)
+    first = model.coherent_error(cirq.FSimGate(0.0, np.pi).on(a, b))
+    assert model.coherent_error(cirq.FSimGate(-1e-12, np.pi - 1e-12).on(b, a)) == first
+    assert len(model._coherent) == 1
+    # Angles away from 0 and pi keep the rounded value of the stored angle.
+    swap = cirq.FSimGate(np.pi / 2, np.pi).on(b, a)
+    assert noise._gate_key(swap) == ("FSim", 1.570796327, -3.141592654, pair)
+    assert noise._gate_key(cirq.FSimGate(-0.7, 0.3).on(a, b)) == ("FSim", -0.7, 0.3, pair)
+    cz_keys = [
+        noise._gate_key((cirq.CZ**exponent).on(a, b))
+        for exponent in (0.0, -0.0, -1e-12, 1e-12, 2 - 1e-12)
+    ]
+    assert {repr(key) for key in cz_keys} == {repr(("CZ", 0.0, pair))}
+
+
+def test_operations_without_a_gate_error_are_rejected():
+    """The model would add no error to the gates of a block, to a large gate or to a wait."""
+    qubits = cirq.LineQubit.range(3)
+    model = noise.paper_noise_model(qubits, seed=1)
+    block = cirq.CircuitOperation(cirq.FrozenCircuit(cirq.CZ(*qubits[:2]), cirq.X(qubits[2])))
+    with pytest.raises(ValueError, match="unroll_circuit_op"):
+        _ops(model, cirq.Circuit(block), qubits)
+    with pytest.raises(ValueError, match="unroll_circuit_op"):
+        _ops(model, cirq.Circuit(block.with_tags("block")), qubits)
+    flat = cirq.unroll_circuit_op(cirq.Circuit(block), deep=True, tags_to_check=None)
+    unrolled = _ops(model, flat, qubits)
+    assert sum(isinstance(op.gate, cirq.DepolarizingChannel) for op in unrolled) == 2
+    with pytest.raises(ValueError, match="one and two qubits"):
+        _ops(model, cirq.Circuit(cirq.CCZ(*qubits)), qubits)
+    with pytest.raises(ValueError, match="WaitGate"):
+        _ops(model, cirq.Circuit(cirq.wait(qubits[0], nanos=50)), qubits)
+    # A measurement of three qubits is no gate: its errors are the readout errors.
+    measured = _ops(model, cirq.Circuit(cirq.measure(*qubits, key="m")), qubits)
+    assert sum(isinstance(op.gate, noise.AsymmetricReadoutChannel) for op in measured) == 3
+
+
+def test_global_phase_takes_no_time():
+    """A global phase is no gate on a qubit: it starts no decay and does not change a moment."""
+    model = noise.paper_noise_model(QUBITS, seed=1)
+    phase = cirq.global_phase_operation(1j)
+    assert _ops(model, cirq.Circuit(phase), QUBITS) == [phase]
+    gate = cirq.Moment(cirq.X(QUBITS[0]))
+    with_phase = _ops(model, cirq.Circuit(cirq.Moment(cirq.X(QUBITS[0]), phase)), QUBITS)
+    assert [op for op in with_phase if op != phase] == _ops(model, cirq.Circuit(gate), QUBITS)
 
 
 @pytest.mark.parametrize("n_measured", [1, 2])

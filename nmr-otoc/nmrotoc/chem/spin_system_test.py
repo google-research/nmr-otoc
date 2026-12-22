@@ -72,7 +72,7 @@ def test_keep_measurement_couplings():
 
 
 def test_validation_logic():
-    """Invalid inputs raise ValueError, as in the RCS experiment."""
+    """Inconsistent inputs raise a ValueError that names the problem."""
     system = toluene_9q.toluene_9q()
     with pytest.raises(ValueError, match="measurement spin cannot"):
         spin_system.SpinSystem(system.labels, 6, (6, 7), system.dq, system.zz)
@@ -102,6 +102,21 @@ def test_coupling_matrices_are_real_read_only_copies():
         spin_system.SpinSystem(system.labels, 0, (6,), 1j * system.dq, system.zz)
 
 
+def test_slightly_asymmetric_matrices_are_stored_as_their_symmetric_part():
+    """An asymmetry within the accepted tolerance is averaged out, so that [i, j] and [j, i]
+    hold the same number; an exactly symmetric input is kept bit for bit."""
+    system = toluene_9q.toluene_9q()
+    dq, zz = system.dq.copy(), system.zz.copy()
+    dq[1, 2] *= 1 + 1e-7
+    zz[1, 0] *= 1 - 1e-7
+    stored = spin_system.SpinSystem(system.labels, 0, (6,), dq, zz)
+    assert stored.dq[1, 2] == stored.dq[2, 1] == (dq[1, 2] + dq[2, 1]) / 2
+    assert stored.zz[0, 1] == stored.zz[1, 0] == (zz[0, 1] + zz[1, 0]) / 2
+    assert np.array_equal(stored.dq, stored.dq.T) and np.array_equal(stored.zz, stored.zz.T)
+    same = spin_system.SpinSystem(system.labels, 0, (6,), system.dq, system.zz)
+    assert same.dq.tobytes() == system.dq.tobytes() and same.zz.tobytes() == system.zz.tobytes()
+
+
 def test_rotation_matrix():
     """A pi rotation about x is -iX; a zero rotation is the identity; a zero or incomplete axis is rejected."""
     np.testing.assert_allclose(
@@ -115,9 +130,23 @@ def test_rotation_matrix():
 
 
 def test_butterfly_angles():
-    """Eq. (S33) with the methyl offsets of SI Tables III (toluene) and I (DMBP)."""
+    """Eqs. (S33) and (S34) with the methyl offsets of SI Tables III (toluene) and I (DMBP): a
+    negative offset gives a negative angle, and the constants of the two molecules hold its
+    magnitude, bit for bit the angles that the tutorial circuits were built with."""
     assert toluene_9q.TOLUENE_BUTTERFLY_ANGLE == pytest.approx(3.5282, abs=1e-4)
     assert dmbp.DMBP_BUTTERFLY_ANGLE == pytest.approx(3.3434, abs=1e-4)
+    assert spin_system.butterfly_angle(-2348.0) == -spin_system.butterfly_angle(2348.0) < 0
+    assert spin_system.butterfly_angle(0.0) == 0
+    theta = toluene_9q.TOLUENE_BUTTERFLY_ANGLE
+    assert theta == -spin_system.butterfly_angle(-2348.0) == 3.5281932747059086
+    assert dmbp.DMBP_BUTTERFLY_ANGLE == -spin_system.butterfly_angle(-2225.0) == 3.3433688399576855
+    # The two signs give V and V^dag.
+    axis = spin_system.BUTTERFLY_AXIS
+    np.testing.assert_allclose(
+        spin_system.rotation_matrix(-theta, axis),
+        spin_system.rotation_matrix(theta, axis).conj().T,
+        atol=1e-15,
+    )
 
 
 @pytest.mark.parametrize(

@@ -19,17 +19,21 @@ Main components:
     - paper_noise_model: OTOCNoiseModel initialized with the paper's device
       averages (SI VIII.A, VIII.E, IX.C), with optional per-qubit overrides.
       It takes the two-qubit error as an XEB cycle error and removes the two
-      single-qubit gates of the cycle.
+      single-qubit gates of the cycle. The asymmetry of its readout errors is
+      that of the ReCirq random-circuit-sampling tutorial.
 
 Use quantum trajectories (`qsimcirq.QSimSimulator(noise=...)`) for 9Q circuits.
 """
 
 import itertools
+import warnings
 import zlib
 from typing import Dict, Optional, Sequence, Tuple
 
 import cirq
 import numpy as np
+
+from nmrotoc.circuits.compilation import _fsim_angle
 
 
 # Readout channel and asymmetric noise model of the RCS tutorial. Added here: the channel checks
@@ -178,16 +182,39 @@ def _gate_key(operation: cirq.Operation) -> Tuple:
 
     fSim gates and CZ powers are symmetric in their qubits, so the pair is sorted,
     and their angles are rounded so that numerical noise in the last digits does not
-    turn one gate into two. CZ and CZ**-1 are the same gate (SI IX.C: a CZ gate is
-    specified by its qubit pair alone).
+    turn one gate into two. The rounded fSim angles lie in [-pi, pi), the range in
+    which Cirq stores them, and are never -0.0: an angle just below pi and the angle
+    pi (stored as -pi) are the same gate, as are angles just below and just above
+    zero. CZ and CZ**-1 are the same gate (SI IX.C: a CZ gate is specified by its
+    qubit pair alone).
     """
     gate, pair = operation.gate, tuple(sorted(operation.qubits))
     if not cirq.is_parameterized(gate):
         if isinstance(gate, cirq.CZPowGate):
             return "CZ", round(float(gate.exponent) % 2, 9) % 2, pair
         if isinstance(gate, cirq.FSimGate):
-            return "FSim", round(float(gate.theta), 9), round(float(gate.phi), 9), pair
+            return "FSim", _fsim_angle(gate.theta, 9), _fsim_angle(gate.phi, 9), pair
     return repr(gate), operation.qubits
+
+
+def _check_supported(operation: cirq.Operation) -> None:
+    """Rejects operations to which OTOCNoiseModel could not add the errors of their gates."""
+    if isinstance(operation.untagged, cirq.CircuitOperation):
+        raise ValueError(
+            "OTOCNoiseModel adds its errors gate by gate and would leave the gates inside a "
+            "cirq.CircuitOperation without errors. Unroll the circuit first: "
+            "cirq.unroll_circuit_op(circuit, deep=True, tags_to_check=None)."
+        )
+    if isinstance(operation.gate, cirq.WaitGate):
+        raise ValueError(
+            "OTOCNoiseModel has fixed moment durations and cannot model the duration of a "
+            f"cirq.WaitGate, received {operation!r}."
+        )
+    if len(operation.qubits) > 2 and not cirq.is_measurement(operation):
+        raise ValueError(
+            "OTOCNoiseModel has errors for gates on one and two qubits only, received "
+            f"{operation!r}."
+        )
 
 
 class OTOCNoiseModel(HardwareTargetedAsymmetricNoise):
@@ -200,6 +227,19 @@ class OTOCNoiseModel(HardwareTargetedAsymmetricNoise):
     appended "to match experimental error rates"). `two_errors` are the errors of the
     two-qubit gates alone; an XEB cycle error also contains two single-qubit gates
     (see paper_noise_model).
+
+    Moments have fixed durations. A moment with a two-qubit gate lasts the time for which
+    `idle_gammas` and `idle_dephasing` are given, a moment with only single-qubit gates
+    lasts `single_qubit_moment_fraction` of it, and a moment without a played gate (only
+    virtual Z gates, global phases or measurements) takes no time. The model expects
+    single-qubit and two-qubit gates in separate moments (separate_single_qubit_moments):
+    a moment that mixes them lasts as long as a two-qubit moment, and with
+    `decoherence_during_gates=False` a qubit with a single-qubit gate does not decay for
+    the rest of that moment.
+
+    Operations whose gates the model could not give their errors raise a ValueError:
+    cirq.CircuitOperation (unroll it first, cirq.unroll_circuit_op), gates on more than
+    two qubits, and cirq.WaitGate (its duration does not fit the fixed moment durations).
     """
 
     def __init__(
@@ -237,7 +277,7 @@ class OTOCNoiseModel(HardwareTargetedAsymmetricNoise):
                 time"). If False, only idle qubits decay.
 
         Raises:
-            ValueError: If the seed is negative.
+            ValueError: If the seed is negative or one of the numbers is NaN.
         """
         if seed is not None and seed < 0:
             raise ValueError(f"The seed must be a non-negative integer, received {seed}.")
@@ -245,6 +285,20 @@ class OTOCNoiseModel(HardwareTargetedAsymmetricNoise):
             single_errors, two_errors, zero_measurement_error, one_measurement_error, idle_gammas
         )
         self.idle_dephasing = idle_dephasing or {}
+        # NaN would pass every comparison below (`p > 0` is False) and silently remove an error.
+        numbers = [coherent_sigma_rad, single_qubit_moment_fraction]
+        numbers += [] if z_phase_sigma_rad is None else [z_phase_sigma_rad]
+        for by_qubit in (
+            single_errors,
+            two_errors,
+            zero_measurement_error,
+            one_measurement_error,
+            idle_gammas,
+            self.idle_dephasing,
+        ):
+            numbers.extend(by_qubit.values())
+        if any(np.isnan(number) for number in numbers):
+            raise ValueError("Errors, decay probabilities and standard deviations must not be NaN.")
         self.coherent_sigma_rad = coherent_sigma_rad
         self.single_qubit_moment_fraction = single_qubit_moment_fraction
         self.z_phase_sigma_rad = (
@@ -306,6 +360,7 @@ class OTOCNoiseModel(HardwareTargetedAsymmetricNoise):
         return max(0.0, 1 - (1 - pauli_error) / modelled_fidelity)
 
     def noisy_operation(self, operation: cirq.Operation):
+        _check_supported(operation)
         if _is_virtual(operation):
             yield operation  # virtual Z: no duration, no error
             return
@@ -336,8 +391,11 @@ class OTOCNoiseModel(HardwareTargetedAsymmetricNoise):
     def noisy_moment(self, moment: cirq.Moment, system_qubits: Sequence[cirq.Qid]):
         # Only qubits with a gate that is played (not a virtual Z) are busy in this moment; a
         # qubit with just a virtual Z gate idles for the duration of the moment like any other.
+        # A global phase acts on no qubit and takes no time either.
         gates = [
-            op for op in moment.operations if not _is_virtual(op) and not cirq.is_measurement(op)
+            op
+            for op in moment.operations
+            if op.qubits and not _is_virtual(op) and not cirq.is_measurement(op)
         ]
         for op in moment.operations:
             yield self.noisy_operation(op)
@@ -382,13 +440,23 @@ def paper_noise_model(
     t2_by_qubit: Optional[Dict[cirq.Qid, float]] = None,
     single_qubit_error: Optional[float] = None,
     readout_error: Optional[float] = None,
+    two_qubit_moment_s: Optional[float] = None,
 ) -> OTOCNoiseModel:
     """Returns an OTOCNoiseModel initialized with paper device averages (SI VIII.A/E, IX.C).
 
-    Defaults use T1 = 114.8 us, T2 = 130 us, 92 ns two-qubit moments, 0.02% single-qubit
-    RB error (used as the Pauli error per gate), 0.26% fSim (or 0.15% CZ) XEB cycle Pauli
-    error, and 0.985% average readout error. Optional overrides allow plugging in
-    per-qubit benchmarks of a specific processor.
+    Defaults from arXiv:2510.19550: T1 = 114.8 us and T2 = 130 us (SI IX.C), 0.02%
+    single-qubit RB error (SI VIII.A, used as the Pauli error per gate), 0.26% fSim
+    (SI VIII.E) or 0.15% CZ (SI VIII.A) XEB cycle Pauli error, and 0.985% average readout
+    error (SI VIII.A). The paper gives only the average of the two readout errors; their
+    ratio 0.34 : 0.91 (reading 1 for state 0 : reading 0 for state 1) is that of the
+    average readout errors quoted in the ReCirq random-circuit-sampling tutorial.
+    Optional overrides allow plugging in per-qubit benchmarks of a specific processor.
+
+    A two-qubit moment lasts 92 ns, the sum of the pulse durations quoted for a composite
+    fSim gate (47 ns + 33 ns + 12 ns, SI VIII.E). The paper gives no duration for the CZ
+    gate, so `gate_set="cz"` uses the same 92 ns unless `two_qubit_moment_s` is set. With
+    `decoherence_during_gates`, 92 ns of decay at the default T1 and T2 exceed the default
+    error of the CZ gate, which the function reports with a warning.
 
     Gate errors are Pauli errors (1 - process fidelity), which is what cirq.depolarize
     takes. An XEB cycle is one two-qubit gate and two single-qubit gates (SI VIII.A).
@@ -397,7 +465,7 @@ def paper_noise_model(
 
     Args:
         qubits: The chain of qubits.
-        gate_set: "fsim" (composite fSim gates) or anything else for CZ.
+        gate_set: "fsim" (composite fSim gates) or "cz".
         coherent_sigma_rad, z_phase_sigma_rad, decoherence_during_gates, seed:
             Forwarded to OTOCNoiseModel.
         two_qubit_error: Override for the XEB cycle Pauli error (1.25 times the
@@ -409,12 +477,23 @@ def paper_noise_model(
         single_qubit_error: Override for the single-qubit Pauli error per gate (RB;
             1.5 times the average error).
         readout_error: Override for average readout error (0.34 : 0.91 asymmetry).
+        two_qubit_moment_s: Duration of a moment with a two-qubit gate in seconds
+            (default 92 ns). A moment with only single-qubit gates keeps its 25 ns.
 
     Raises:
-        ValueError: If a coherence time is not positive or an error is not a
-            probability.
+        ValueError: If `gate_set` is unknown, a coherence time or the duration of the
+            two-qubit moment is not positive, or an error is not a probability (NaN
+            included).
     """
-    t1_default, t2_default, moment = 114.8e-6, 130e-6, 92e-9
+    if gate_set not in ("fsim", "cz"):
+        raise ValueError(f'gate_set must be "fsim" or "cz", received {gate_set!r}.')
+    t1_default, t2_default = 114.8e-6, 130e-6
+    moment = 92e-9 if two_qubit_moment_s is None else two_qubit_moment_s
+    if not 0 < moment < np.inf:
+        raise ValueError(
+            f"The duration of the two-qubit moment must be positive, received {moment}."
+        )
+    single_moment_fraction = 25 / 92 if two_qubit_moment_s is None else 25e-9 / moment
     single_error = 0.0002 if single_qubit_error is None else single_qubit_error
     cycle_error = 0.0026 if gate_set == "fsim" else 0.0015
     if two_qubit_error is not None:
@@ -422,7 +501,8 @@ def paper_noise_model(
     readout_average = 0.00985 if readout_error is None else readout_error
     zero_to_one = 2 * readout_average * 0.34 / (0.34 + 0.91)
     one_to_zero = 2 * readout_average * 0.91 / (0.34 + 0.91)
-    if any(t <= 0 for times in (t1_by_qubit, t2_by_qubit) if times for t in times.values()):
+    # `not t > 0` instead of `t <= 0`: NaN fails every comparison.
+    if any(not t > 0 for times in (t1_by_qubit, t2_by_qubit) if times for t in times.values()):
         raise ValueError("T1 and T2 must be positive.")
     if not (0 <= single_error <= 1 and 0 <= cycle_error <= 1):
         raise ValueError("Gate errors must lie in [0, 1].")
@@ -448,7 +528,7 @@ def paper_noise_model(
         rate_phi = max(1 / t2_of(q) - 1 / (2 * t1_of(q)), 0.0)
         return 1 - np.exp(-2 * moment * rate_phi)
 
-    return OTOCNoiseModel(
+    model = OTOCNoiseModel(
         single_errors={q: single_error for q in qubits},
         two_errors={pair: two_error for pair in itertools.combinations(qubits, 2)},
         zero_measurement_error={q: zero_to_one for q in qubits},
@@ -456,7 +536,23 @@ def paper_noise_model(
         idle_gammas={q: damping(q) for q in qubits},
         idle_dephasing={q: dephasing(q) for q in qubits},
         coherent_sigma_rad=coherent_sigma_rad,
+        single_qubit_moment_fraction=single_moment_fraction,
         seed=seed,
         z_phase_sigma_rad=z_phase_sigma_rad,
         decoherence_during_gates=decoherence_during_gates,
     )
+    # The depolarizing channel of a gate cannot be negative: where the decay during the
+    # two-qubit moment alone exceeds the error of the gate, the gate gets more than its error.
+    decay = {q: model._decay_fidelity(q, 1.0) for q in qubits}
+    exceeded = [
+        pair for pair in model.two_errors if decay[pair[0]] * decay[pair[1]] < 1 - two_error
+    ]
+    if exceeded:
+        warnings.warn(
+            f"The decay during a two-qubit moment of {moment * 1e9:g} ns exceeds the error of the "
+            f"two-qubit gate ({two_error:.6f}) for {len(exceeded)} of {len(model.two_errors)} qubit "
+            "pairs. No depolarizing error remains for their gates, which get more error than "
+            "specified. Check two_qubit_moment_s, the coherence times and two_qubit_error.",
+            stacklevel=2,
+        )
+    return model

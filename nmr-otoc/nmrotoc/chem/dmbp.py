@@ -18,8 +18,9 @@ DMBP_METHYL: Tuple[str, ...] = tuple(f"H{i}" for i in range(9, 15))
 # One TARDIS cycle per NMR time point (pi/2 pulse width t_p = 10.5 us, SI III.D).
 DMBP_TROTTER_STEP_S = 252e-6  # TARDIS-1: 24 t_p
 
-# Butterfly angle: not tabulated, but computed from the methyl offset in Hz.
-DMBP_BUTTERFLY_ANGLE = butterfly_angle(-2225.0)  # offset from SI Table I: 3.343 rad
+# Butterfly angle: not tabulated, but computed from the methyl offset in Hz. The magnitude of the
+# angle is stored; butterfly_angle keeps the sign.
+DMBP_BUTTERFLY_ANGLE = abs(butterfly_angle(-2225.0))  # SI Table I: 3.343 rad
 
 
 def _label(index: int) -> str:
@@ -83,16 +84,27 @@ def expand_by_symmetry(
     Args:
         unique: One coupling per equivalence class.
         labels: Spin labels; symmetries act on their indices.
-        symmetries: Permutation generators (unlisted indices stay fixed).
+        symmetries: Permutation generators (unlisted indices stay fixed). Each maps the
+            indices it lists one-to-one onto themselves.
 
     Returns:
         Dictionary mapping all reached spin pairs to their coupling values.
 
     Raises:
-        ValueError: If a pair names an unknown spin or the same spin twice, or if
-            two unique couplings fall into the same orbit.
+        ValueError: If a pair names an unknown spin or the same spin twice, if two
+            unique couplings fall into the same orbit, or if a generator is not a
+            permutation of spin indices.
     """
     index = {label: i for i, label in enumerate(labels)}
+    for generator in symmetries:
+        # A map that is not one-to-one has no inverse: the pairs it reaches would depend on
+        # which pair of a class is listed.
+        is_permutation = set(generator.values()) == set(generator)
+        if not is_permutation or any(i not in range(len(labels)) for i in generator):
+            raise ValueError(
+                f"A symmetry generator must be a permutation of spin indices in "
+                f"[0, {len(labels)}). Received: {dict(generator)}"
+            )
     full: Dict[frozenset, float] = {}
     for (a, b), value in unique.items():
         if a not in index or b not in index or a == b:

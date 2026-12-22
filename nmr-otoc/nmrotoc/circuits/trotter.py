@@ -1258,7 +1258,8 @@ def alphaevolve_seed_circuit(
 
     Returns:
         A CZ circuit on cirq.LineQubit.range(n). After an odd number of steps
-        the spin order on the chain is reversed.
+        the spin order on the chain is reversed. For t = 0 the circuit is
+        empty, whatever the number of steps, and the order stays as it is.
 
     Raises:
         ValueError: If t or n_trotter_steps is negative, or if t > 0 is to be
@@ -1295,6 +1296,8 @@ def alphaevolve_seed_circuit(
 def alphaevolve_seed_factory(n_trotter_steps: int = 1) -> CircuitFactory:
     """CircuitFactory that builds alphaevolve_seed_circuit for a SpinSystem on a chain of qubits.
 
+    The factory needs one qubit per spin and a time t >= 0 (ValueError otherwise).
+
     Raises:
         ValueError: If n_trotter_steps is smaller than 1.
     """
@@ -1305,6 +1308,8 @@ def alphaevolve_seed_factory(n_trotter_steps: int = 1) -> CircuitFactory:
         if t < 0:
             raise ValueError(f"The evolution time must not be negative, received {t}.")
         n = system.n_spins
+        if len(qubits) != n:
+            raise ValueError(f"Need {n} qubits, received {len(qubits)}.")
         steps = n_trotter_steps if t > 0 else 0
         circuit = alphaevolve_seed_circuit(
             t, steps, system.dq, system.zz, np.zeros(n), dq_phase=system.dq_phase

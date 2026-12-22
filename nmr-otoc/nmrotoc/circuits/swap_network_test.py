@@ -16,6 +16,12 @@ import nmrotoc.circuits.otocs as otocs
 import nmrotoc.circuits.trotter as trotter
 import nmrotoc.dataclasses as nmrotoc_dataclasses
 
+# The two-pulse fSim tag exists in cirq_google from Cirq 1.7 on.
+requires_two_pulse_fsim = pytest.mark.skipif(
+    not hasattr(cirq_google, "TwoPulseFSimTag"),
+    reason="needs cirq_google.TwoPulseFSimTag (Cirq 1.7 or later)",
+)
+
 DT = toluene_9q.TOLUENE_TROTTER_STEP_S
 
 QUBITS = cirq.LineQubit.range(9)
@@ -37,6 +43,7 @@ def test_one_trotter_step_matches_fig_s49():
     assert forward.final_qubits == tuple(QUBITS)  # two passes restore the order
 
 
+@requires_two_pulse_fsim
 def test_c_h1_conditional_phases_match_si():
     """Composite-fSim 13C-H1 gates: 1.02 rad at both ends, 2.04 rad in between, as in SI VIII.E."""
     forward = trotter.swap_network_trotter_circuit(_toluene(), QUBITS, DT, 3, gate_set="fsim")
@@ -48,6 +55,7 @@ def test_c_h1_conditional_phases_match_si():
     np.testing.assert_allclose(phases, [1.0186, 2.0372, 2.0372, 1.0186], atol=1e-3)
 
 
+@requires_two_pulse_fsim
 @pytest.mark.parametrize("gate_set", ["fsim", "cz"])
 def test_gate_sets_have_the_same_unitary(gate_set):
     system = _toluene()
@@ -58,6 +66,7 @@ def test_gate_sets_have_the_same_unitary(gate_set):
     assert cirq.equal_up_to_global_phase(other.unitary(qubit_order=QUBITS), reference, atol=1e-6)
 
 
+@requires_two_pulse_fsim
 def test_fsim_gates_are_tagged_for_two_pulse_implementation():
     """Every fSim gate carries TwoPulseFSimTag, and the Quantum Engine serializer marks it."""
     forward = trotter.swap_network_trotter_circuit(_toluene(), QUBITS, DT, 1, "fsim")
@@ -68,6 +77,7 @@ def test_fsim_gates_are_tagged_for_two_pulse_implementation():
     assert "translate_to_two_pulse: true" in str(message)
 
 
+@requires_two_pulse_fsim
 def test_fsim_gate_set_supports_tardis1_phase():
     """With dq_phase = pi/2 the fsim decomposition still equals the exact unitary."""
     system = _toluene()
@@ -156,6 +166,52 @@ def test_alphaevolve_seed_rejects_negative_time_and_missing_steps():
         trotter.alphaevolve_seed_factory(n_trotter_steps=0)
     with pytest.raises(ValueError, match="evolution time"):
         trotter.alphaevolve_seed_factory()(_toluene(), QUBITS, -DT)
+
+
+def test_alphaevolve_seed_factory_needs_one_qubit_per_spin():
+    """Too many qubits would be dropped silently, too few are not a KeyError."""
+    for n_qubits in (8, 10):
+        with pytest.raises(ValueError, match="Need 9 qubits"):
+            trotter.alphaevolve_seed_factory()(_toluene(), cirq.LineQubit.range(n_qubits), DT)
+
+
+def test_alphaevolve_seed_circuit_is_empty_at_time_zero():
+    """t = 0 gives no gates and the initial spin order, also when a number of steps is asked for."""
+    zero = np.zeros((3, 3))
+    assert trotter.alphaevolve_seed_circuit(0.0, 1, zero, zero, np.zeros(3)) == cirq.Circuit()
+    forward = trotter.alphaevolve_seed_factory(n_trotter_steps=1)(_toluene(), QUBITS, 0.0)
+    assert forward.circuit == cirq.Circuit() and forward.final_qubits == tuple(QUBITS)
+
+
+def test_alphaevolve_seed_circuit_with_onsite_terms_converges_to_exact_evolution():
+    """All three kinds of terms: first-order convergence to exp(-iHt); odd step numbers reverse."""
+    rng = np.random.default_rng(5)
+    n = 4
+    dq = np.triu(rng.normal(scale=300, size=(n, n)), 1)
+    zz = np.triu(rng.normal(scale=300, size=(n, n)), 1)
+    onsite = rng.normal(scale=300, size=n)
+    system = spin_system.SpinSystem(tuple("abcd"), 0, (3,), dq + dq.T, zz + zz.T, np.pi / 2)
+    qubits = cirq.LineQubit.range(n)
+    kwargs = dict(qubit_order=qubits, qubits_that_should_be_present=qubits)
+    z_terms = sum(h * cirq.Circuit(cirq.Z(q)).unitary(**kwargs) for h, q in zip(onsite, qubits))
+    t = 1e-3  # long enough for a clear Trotter error: |H| t is about 2
+    without_onsite = scipy.linalg.expm(-1j * t * system.hamiltonian(dense=True))
+    exact = scipy.linalg.expm(-1j * t * (system.hamiltonian(dense=True) + z_terms))
+    reverse = cirq.unitary(cirq.QubitPermutationGate([3, 2, 1, 0]))
+
+    def distance(n_steps, target):
+        circuit = trotter.alphaevolve_seed_circuit(t, n_steps, system.dq, system.zz, onsite)
+        assert all(isinstance(op.gate, cirq.CZPowGate) for op in _two_qubit_ops(circuit))
+        u = circuit.unitary(qubit_order=qubits)
+        overlap = np.trace(target.conj().T @ u) / 2**n
+        return np.linalg.norm(u * np.exp(-1j * np.angle(overlap)) - target, 2)
+
+    errors = [distance(n_steps, exact) for n_steps in (4, 8, 16)]
+    ratios = [a / b for a, b in zip(errors, errors[1:])]
+    np.testing.assert_allclose(ratios, 2.0, atol=0.1)  # first order: error ~ 1 / n_steps
+    assert distance(16, without_onsite) > 5 * errors[-1]  # the on-site terms are in the circuit
+    odd = distance(3, reverse @ exact)  # three steps end in the reversed order
+    assert distance(2, exact) > odd > errors[0] and distance(3, exact) > 3 * odd
 
 
 def test_swap_network_rejects_inputs_it_cannot_implement():
@@ -269,6 +325,7 @@ def _trotter_step_from_nmrotoc_formulas(system, qubits, dt, n_steps):
     return circuit, tuple(spin_or_qubit[spin] for spin in range(n))
 
 
+@requires_two_pulse_fsim
 @pytest.mark.parametrize(
     "n_spins, dq_phase, n_steps", [(5, 0.0, 2), (4, 0.0, 2), (5, np.pi / 2, 1)]
 )
@@ -285,6 +342,7 @@ def test_trotter_step_is_a_nested_product_formula_of_nmrotoc(n_spins, dq_phase, 
     )
 
 
+@requires_two_pulse_fsim
 def test_toluene_trotter_step_is_a_nested_product_formula_of_nmrotoc():
     """The same for one Trotter step of the 9Q toluene circuit in the fsim gate set."""
     system = _toluene()

@@ -5,19 +5,23 @@
 name = "nmrotoc"
 description = "Tools for simulating nuclear magnetic resonance out-of-time-order correlators."
 version = "0.0.1"
-authors = [{name = "Thomas O'Brien", email = "teobrien@google.com"}]
+license = "BSD-3-Clause-Clear"
+authors = [
+    {name = "Thomas O'Brien", email = "teobrien@google.com"},
+    {name = "Alexander Del Toro Barba", email = "deltorobarba@google.com"},
+]
 dependencies = [
     "cirq-core",
     "numpy",
     "scipy",
 ]
-requires-python = ">= 3.11"
+requires-python = ">= 3.12"
 
 [project.optional-dependencies]
 # Circuits of the hardware experiment (nmrotoc.hardware): the two-pulse fSim gates carry
 # cirq_google.TwoPulseFSimTag, which exists from Cirq 1.7 on.
 hardware = [
-    "cirq>=1.7",
+    "cirq-core>=1.7",
     "cirq-google>=1.7",
     "qsimcirq>=0.22",
 ]
@@ -25,13 +29,18 @@ hardware = [
 qasm = [
     "ply",
 ]
+# The tests of the hardware circuits use cirq-google; the tests that need its two-pulse fSim tag
+# or ply are skipped where these are missing.
 testing = [
     "pytest",
     "ply",
+    "cirq-core>=1.7",
+    "cirq-google>=1.7",
 ]
 
 [build-system]
-requires = ["setuptools"]
+# The license expression above (PEP 639) needs setuptools 77 or later.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

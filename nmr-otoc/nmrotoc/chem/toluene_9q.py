@@ -19,7 +19,11 @@ TOLUENE_METHYL: Tuple[str, ...] = ("H6", "H7", "H8")
 TOLUENE_TROTTER_STEP_S = 378e-6  # TARDIS-2: 36 t_p
 
 # Butterfly angle: not tabulated, but computed from the methyl offset in Hz.
-TOLUENE_BUTTERFLY_ANGLE = butterfly_angle(-2348.0)  # offset from SI Table III: 3.528 rad = 1.123 pi
+# The magnitude of the angle is stored: the circuits of the tutorial and its hardware run use the
+# positive angle. With one offset shared by all butterfly spins the infinite-temperature OTOC is
+# the same for both signs, because V(-theta) = V(theta)^dag. To compare gates or states directly
+# with the NMR sequence, use butterfly_angle, which keeps the sign.
+TOLUENE_BUTTERFLY_ANGLE = abs(butterfly_angle(-2348.0))  # SI Table III: 3.528 rad = 1.123 pi
 
 
 def _expand(groups: Dict[Tuple[Tuple[str, str], ...], float]) -> Dict[Tuple[str, str], float]:

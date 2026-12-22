@@ -54,6 +54,23 @@ def test_expand_by_symmetry_rejects_overlapping_classes():
             dmbp.expand_by_symmetry({pair: 1.0}, dmbp.DMBP_LABELS, dmbp.DMBP_SYMMETRIES)
 
 
+def test_expand_by_symmetry_rejects_generators_that_are_not_permutations():
+    """A generator has to map its indices one-to-one onto themselves, within the spins."""
+    unique = {("H1", "H6"): 1.0}
+    not_permutations = (
+        {1: 5},  # 5 is not mapped back
+        {9: 10, 10: 11, 11: 10},  # 10 is reached twice, 9 never
+        {1: 15, 15: 1},  # index outside the 15 spins
+    )
+    for generator in not_permutations:
+        with pytest.raises(ValueError, match="permutation of spin indices"):
+            dmbp.expand_by_symmetry(unique, dmbp.DMBP_LABELS, [generator])
+    assert dmbp.expand_by_symmetry(unique, dmbp.DMBP_LABELS, [{1: 5, 5: 1}]) == {
+        ("H1", "H6"): 1.0,
+        ("H5", "H6"): 1.0,
+    }
+
+
 def test_dmbp_structure():
     """TARDIS-1: ZZ = (pi/3) D_Ci, double-quantum = D_ij / 2 with phase pi/2, six methyl butterfly spins."""
     system = dmbp.dmbp_15q()

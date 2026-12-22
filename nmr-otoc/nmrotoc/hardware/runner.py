@@ -30,40 +30,23 @@ from nmrotoc.circuits.trotter import CircuitFactory, ForwardEvolution
 
 MEASUREMENT_KEY = "m"
 
+# A Loschmidt echo below this size counts as zero. A mean over initial states that cancels
+# leaves only a rounding residue, and dividing by it would give a huge, meaningless ratio.
+_ZERO_ECHO_TOLERANCE = 1e-12
 
-def build_otoc_circuit(
+
+def _evolution_blocks(
     forward: ForwardEvolution,
     system: SpinSystem,
     qubits: Sequence[cirq.Qid],
-    bits: Sequence[int],
-    sign: int,
-    butterfly: Optional[np.ndarray],
-    light_cone: bool = True,
-    target_gateset: Optional[cirq.CompilationTargetGateset] = None,
-) -> cirq.Circuit:
-    """One OTOC circuit.
+    light_cone: bool,
+    target_gateset: Optional[cirq.CompilationTargetGateset],
+) -> Tuple[cirq.FrozenCircuit, cirq.FrozenCircuit]:
+    """The U(t) and U(t)^dag blocks of an OTOC circuit, filtered and compiled.
 
-    Args:
-        forward: U(t) and the final spin-to-qubit mapping.
-        system: The spin system; spin i starts on qubits[i].
-        qubits: The chain of qubits.
-        bits: Initial bit of every spin (the measurement spin's bit is ignored).
-        sign: +1 prepares the measurement qubit in |+>, -1 in |->.
-        butterfly: 2x2 rotation applied to every butterfly spin, or None (Loschmidt).
-        light_cone: If True, removes gates that cannot affect the result.
-        target_gateset: Optional device gate set, e.g. cirq.CZTargetGateset() or
-            compilation.fsim_target_gateset().
-
-    Returns:
-        The circuit, measuring the measurement qubit under MEASUREMENT_KEY.
-
-    Raises:
-        ValueError: If sign is not +1 or -1, or if bits has not one entry per spin.
+    They depend only on the time point, not on the initial state, the sign or the butterfly,
+    so that all circuits of one time point can share them.
     """
-    if sign not in (1, -1):
-        raise ValueError(f"sign must be +1 or -1, received {sign}.")
-    if len(bits) != system.n_spins:
-        raise ValueError(f"Need one initial bit per spin ({system.n_spins}), received {len(bits)}.")
     m_qubit = qubits[system.measurement]
     butterfly_qubits = [forward.final_qubits[b] for b in system.butterfly]
     if light_cone:
@@ -78,6 +61,23 @@ def build_otoc_circuit(
             return cirq.drop_empty_moments(cirq.align_left(compiled))
 
         forward_part, backward_part = compile_block(forward_part), compile_block(backward_part)
+    return forward_part.freeze(), backward_part.freeze()
+
+
+def _otoc_circuit_from_blocks(
+    blocks: Tuple[cirq.FrozenCircuit, cirq.FrozenCircuit],
+    forward: ForwardEvolution,
+    system: SpinSystem,
+    qubits: Sequence[cirq.Qid],
+    bits: Sequence[int],
+    sign: int,
+    butterfly: Optional[np.ndarray],
+    target_gateset: Optional[cirq.CompilationTargetGateset],
+) -> cirq.Circuit:
+    """Preparation, U(t), butterfly, U(t)^dag and measurement around the given blocks."""
+    forward_part, backward_part = blocks
+    m_qubit = qubits[system.measurement]
+    butterfly_qubits = [forward.final_qubits[b] for b in system.butterfly]
 
     def native(op: cirq.Operation) -> cirq.Operation:
         # Single-qubit gates outside the blocks as PhasedXZ when compiling for a device.
@@ -97,13 +97,59 @@ def build_otoc_circuit(
         h_x = cirq.unitary(native(cirq.H(m_qubit))) @ cirq.unitary(native(cirq.X(m_qubit)))
         prep.append(cirq.PhasedXZGate.from_matrix(h_x).on(m_qubit))
     circuit = cirq.Circuit(prep)
-    circuit.append(cirq.CircuitOperation(forward_part.freeze()))
+    circuit.append(cirq.CircuitOperation(forward_part))
     if butterfly is not None:
         gate = cirq.PhasedXZGate.from_matrix(butterfly)  # hardware-native single-qubit gate
         circuit.append(gate.on(q) for q in butterfly_qubits)
-    circuit.append(cirq.CircuitOperation(backward_part.freeze()))
+    circuit.append(cirq.CircuitOperation(backward_part))
     circuit.append([native(cirq.H(m_qubit)), cirq.measure(m_qubit, key=MEASUREMENT_KEY)])
     return circuit
+
+
+def build_otoc_circuit(
+    forward: ForwardEvolution,
+    system: SpinSystem,
+    qubits: Sequence[cirq.Qid],
+    bits: Sequence[int],
+    sign: int,
+    butterfly: Optional[np.ndarray],
+    light_cone: bool = True,
+    target_gateset: Optional[cirq.CompilationTargetGateset] = None,
+) -> cirq.Circuit:
+    """One OTOC circuit.
+
+    Args:
+        forward: U(t) and the final spin-to-qubit mapping.
+        system: The spin system; spin i starts on qubits[i].
+        qubits: The chain of qubits.
+        bits: Initial bit (0 or 1) of every spin (the measurement spin's bit is ignored).
+        sign: +1 prepares the measurement qubit in |+>, -1 in |->.
+        butterfly: 2x2 rotation applied to every butterfly spin, or None (Loschmidt).
+        light_cone: If True, removes gates that cannot affect the result. This preserves the
+            infinite-temperature average over uniformly random bitstrings, not the
+            expectation value of a single initial bitstring.
+        target_gateset: Optional device gate set, e.g. cirq.CZTargetGateset() or
+            compilation.fsim_target_gateset().
+
+    Returns:
+        The circuit, measuring the measurement qubit under MEASUREMENT_KEY.
+
+    Raises:
+        ValueError: If sign is not +1 or -1, if there is not one qubit and one initial bit
+            per spin, or if a bit is neither 0 nor 1.
+    """
+    if sign not in (1, -1):
+        raise ValueError(f"sign must be +1 or -1, received {sign}.")
+    if len(qubits) != system.n_spins:
+        raise ValueError(f"Need one qubit per spin ({system.n_spins}), received {len(qubits)}.")
+    if len(bits) != system.n_spins:
+        raise ValueError(f"Need one initial bit per spin ({system.n_spins}), received {len(bits)}.")
+    if any(bit not in (0, 1) for bit in bits):
+        raise ValueError(f"Initial bits must be 0 or 1, received {np.asarray(bits).tolist()}.")
+    blocks = _evolution_blocks(forward, system, qubits, light_cone, target_gateset)
+    return _otoc_circuit_from_blocks(
+        blocks, forward, system, qubits, bits, sign, butterfly, target_gateset
+    )
 
 
 class HardwareOTOCRunner:
@@ -157,8 +203,8 @@ class HardwareOTOCRunner:
             hasattr(a, "is_adjacent") and not a.is_adjacent(b) for a, b in zip(qubits, qubits[1:])
         ):
             raise ValueError("Consecutive qubits must be neighbours (a line of qubits).")
-        if any(t < 0 for t in times):
-            raise ValueError("Times must be non-negative.")
+        if not all(np.isfinite(t) and t >= 0 for t in times):
+            raise ValueError("Times must be finite and non-negative.")
         if n_initial_states < 1:
             raise ValueError("Need at least one initial state.")
         self.system = system
@@ -173,24 +219,34 @@ class HardwareOTOCRunner:
         self._circuits: Optional[Tuple[List[cirq.Circuit], List[Dict]]] = None
 
     def circuits(self) -> Tuple[List[cirq.Circuit], List[Dict]]:
-        """All circuits and their metadata (built once, then cached)."""
+        """All circuits and their metadata (built once, then cached).
+
+        Returns:
+            A new list of the circuits and a new list of copies of their metadata
+            dictionaries: changing either list does not change the experiment.
+        """
         if self._circuits is None:
             circuits, metadata = [], []
             for k, t in enumerate(self.times):
                 forward = self.circuit_factory(self.system, self.qubits, t)
+                # Filtering and compiling U(t) and U(t)^dag is the expensive part and is the
+                # same for all circuits of a time point.
+                blocks = _evolution_blocks(
+                    forward, self.system, self.qubits, self.light_cone, self.target_gateset
+                )
                 for state in range(self.n_initial_states):
                     bits = self._rng.integers(0, 2, size=self.system.n_spins)
                     for sign in (1, -1):
                         for with_butterfly in (True, False):
                             circuits.append(
-                                build_otoc_circuit(
+                                _otoc_circuit_from_blocks(
+                                    blocks,
                                     forward,
                                     self.system,
                                     self.qubits,
                                     bits,
                                     sign,
                                     self.butterfly if with_butterfly else None,
-                                    self.light_cone,
                                     self.target_gateset,
                                 )
                             )
@@ -204,7 +260,8 @@ class HardwareOTOCRunner:
                                 }
                             )
             self._circuits = (circuits, metadata)
-        return self._circuits
+        circuits, metadata = self._circuits
+        return list(circuits), [dict(meta) for meta in metadata]
 
     def run(
         self,
@@ -223,8 +280,13 @@ class HardwareOTOCRunner:
                 two-pulse fSim gates. It must not change the unitary.
 
         Returns:
-            An SampledOTOCResults object.
+            The SampledOTOCResults of this run.
+
+        Raises:
+            ValueError: If n_repetitions is smaller than 1.
         """
+        if n_repetitions < 1:
+            raise ValueError(f"Need at least one repetition, received {n_repetitions}.")
         circuits, metadata = self.circuits()
         # Unroll the protected blocks only now, after any compilation, so that noise models
         # and devices see the individual gates.
@@ -242,6 +304,21 @@ class SampledOTOCResults:
     def __init__(
         self, times: Sequence[float], measurements: List[np.ndarray], metadata: List[Dict]
     ):
+        """Stores the measured bits of all circuits.
+
+        Args:
+            times: Evolution times in seconds.
+            measurements: The measured bits of every circuit.
+            metadata: One dictionary per circuit, as returned by HardwareOTOCRunner.circuits.
+
+        Raises:
+            ValueError: If measurements and metadata differ in length.
+        """
+        if len(measurements) != len(metadata):
+            raise ValueError(
+                f"Need one metadata entry per circuit: received {len(measurements)} "
+                f"measurements and {len(metadata)} metadata entries."
+            )
         self.times = np.asarray(times, dtype=float)
         self.measurements = measurements
         self.metadata = metadata
@@ -255,7 +332,8 @@ class SampledOTOCResults:
         The standard error is the one of the mean over the initial states; it is
         NaN if there is only one. The normalized OTOC is the ratio of the two means;
         its error treats the OTOC and the echo of an initial state as a pair. Where
-        the echo is zero, the normalized OTOC and its error are NaN.
+        the echo is zero (smaller than 1e-12 in magnitude), the normalized OTOC and
+        its error are NaN.
 
         Returns:
             Dict with arrays "times", "otoc", "otoc_err", "loschmidt",
@@ -287,7 +365,7 @@ class SampledOTOCResults:
                     mean_and_error(echo),
                 )
                 ratio, ratio_err = np.nan, np.nan
-                if echo_mean != 0:
+                if abs(echo_mean) > _ZERO_ECHO_TOLERANCE:
                     ratio = otoc_mean / echo_mean
                     if (
                         paired

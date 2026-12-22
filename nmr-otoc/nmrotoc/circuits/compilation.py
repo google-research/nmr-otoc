@@ -500,12 +500,27 @@ def two_qubit_gate_inventory(
     return dict(sorted(counts.items(), key=lambda item: (str(item[0][:2]), item[0][2:])))
 
 
-def inverse_keeping_tags(circuit: cirq.Circuit) -> cirq.Circuit:
-    """Returns cirq.inverse(circuit) while preserving operation tags."""
-    return cirq.Circuit(
-        cirq.Moment(cirq.inverse(op.untagged).with_tags(*op.tags) for op in moment)
-        for moment in reversed(circuit)
-    )
+def inverse_keeping_tags(circuit: cirq.AbstractCircuit) -> cirq.Circuit:
+    """Returns cirq.inverse(circuit) while preserving operation tags.
+
+    The tags of the gates inside a cirq.CircuitOperation are kept as well: such a
+    block is replaced by a block with the inverted circuit and the same
+    repetitions, qubit map and tags.
+    """
+
+    def inverse(op: cirq.Operation) -> cirq.Operation:
+        block = op.untagged
+        if not isinstance(block, cirq.CircuitOperation):
+            return cirq.inverse(block).with_tags(*op.tags)
+        if isinstance(block.repetitions, int) and block.repetitions < 0:
+            # The block already stands for an inverse, which Cirq builds without the tags when
+            # the block is unrolled. Its inverse is the circuit itself, repeated.
+            return block.replace(repetitions=-block.repetitions).with_tags(*op.tags)
+        # cirq.inverse(block) would only negate the repetitions (see above).
+        inner = inverse_keeping_tags(block.circuit).freeze().with_tags(*block.circuit.tags)
+        return block.replace(circuit=inner).with_tags(*op.tags)
+
+    return cirq.Circuit(cirq.Moment(inverse(op) for op in moment) for moment in reversed(circuit))
 
 
 # Identities used by to_calibrated_fsim_form (Cirq: fSim(theta, phi) puts exp(-i phi) on |11>):
@@ -513,6 +528,9 @@ def inverse_keeping_tags(circuit: cirq.Circuit) -> cirq.Circuit:
 #   fSim(pi - theta, phi) = Z_1 fSim(theta, phi) Z_0
 #   CPHASE(-a)            = Z_1^(a/pi) X_0 CPHASE(a) X_0
 #   CPHASE(a)             = CZ ** (-a / pi)  (untagged; avoids an uncalibrated swap pulse)
+_PHI_ATOL = 1e-6  # a conditional phase this close to 0 or pi counts as exactly 0 or pi
+
+
 def to_calibrated_fsim_form(
     circuit: cirq.Circuit,
     angle_resolution: Optional[float] = None,
@@ -528,16 +546,20 @@ def to_calibrated_fsim_form(
     gates so they use only the conditional-phase pulse and not an uncalibrated
     swap pulse.
 
+    A conditional phase phi within 1e-6 rad of 0 or of pi, on either side, counts
+    as exactly 0 or pi: numerical noise must neither turn phi = 0 into a phase
+    just below 2 pi nor phi = pi into a phase above pi, which cannot be sent.
     The result has the same unitary as `circuit` up to a global phase (and up to
-    the rounding, if requested).
+    this tolerance and the rounding, if requested).
 
     Args:
-        circuit: A flat circuit (no cirq.CircuitOperation) whose measurements, if
-            any, are the last operation on their qubits.
+        circuit: A flat circuit (no cirq.CircuitOperation) without classically
+            controlled operations, whose measurements, if any, are the last
+            operation on their qubits. The measurements end up in one final
+            moment.
         angle_resolution: If given, theta and phi are rounded to multiples of
-            this angle in radians (e.g. 1e-4 * pi for calibrations that are
-            named by four decimals of the angle in units of pi), but never
-            beyond pi/2 and pi.
+            this angle in radians (e.g. 1e-4 * pi to match a discrete
+            calibration grid), but never beyond pi/2 and pi.
         cphase_unit: Conditional phase of the calibrated CPHASE in radians. A
             CPHASE with |phi| within `cphase_tolerance` of n * cphase_unit is
             built from n gates with exactly this phase. Without it, every
@@ -550,8 +572,9 @@ def to_calibrated_fsim_form(
     Raises:
         ValueError: If a swap-type gate (theta != 0) has phi in (pi, 2 pi),
             which cirq.FSimGate cannot represent with a positive phi; if the
-            circuit is not flat or measures a qubit before its last gate; if
-            angle_resolution or cphase_unit is not positive.
+            circuit is not flat, measures a qubit before its last gate or
+            contains a classically controlled operation; if angle_resolution
+            or cphase_unit is not positive.
     """
     if angle_resolution is not None and angle_resolution <= 0:
         raise ValueError("angle_resolution must be positive.")
@@ -561,6 +584,9 @@ def to_calibrated_fsim_form(
         raise ValueError("The circuit must be flat: unroll its cirq.CircuitOperation blocks first.")
     if not circuit.are_all_measurements_terminal():
         raise ValueError("Measurements must be the last operation on their qubits.")
+    if any(cirq.control_keys(op) for op in circuit.all_operations()):
+        # The measurements move into one final moment, behind every operation they control.
+        raise ValueError("Classically controlled operations are not supported.")
 
     def rounded(angle: float, largest: float) -> float:
         if angle_resolution is None:
@@ -569,7 +595,7 @@ def to_calibrated_fsim_form(
 
     def cphase_ops(q0: cirq.Qid, q1: cirq.Qid, phi: float) -> List[cirq.Operation]:
         """CPHASE(phi) as untagged CZ ** (-a / pi) gates with a > 0: no swap pulse."""
-        if phi < 1e-9 or phi > 2 * np.pi - 1e-9:
+        if phi == 0:
             return []  # no conditional phase
         negative = phi > np.pi
         a = 2 * np.pi - phi if negative else phi
@@ -589,6 +615,10 @@ def to_calibrated_fsim_form(
         q0, q1 = op.qubits
         theta = float(np.arctan2(np.sin(op.gate.theta), np.cos(op.gate.theta)))  # into (-pi, pi]
         phi = float(op.gate.phi % (2 * np.pi))  # into [0, 2 pi)
+        if min(phi, 2 * np.pi - phi) < _PHI_ATOL:
+            phi = 0.0  # numerically zero, from above or from below
+        elif abs(phi - np.pi) < _PHI_ATOL:
+            phi = np.pi
         before, after = [], []
         if theta < 0:  # fSim(-theta) = Z_0 fSim(theta) Z_0
             theta = -theta
@@ -601,12 +631,11 @@ def to_calibrated_fsim_form(
         theta = rounded(theta, np.pi / 2)
         if theta < 1e-9:  # a CPHASE, possibly only after the two steps above
             return [*before, *cphase_ops(q0, q1, phi), *after]
-        if phi > 2 * np.pi - 1e-9:
-            phi = 0.0  # numerically zero from below
-        if phi > np.pi + 1e-6:
+        if phi > np.pi:
             raise ValueError(f"A swap-type fSim gate with phi > pi is not supported: {op}")
         phi = rounded(phi, np.pi)
-        phi_sent = np.pi if abs(phi - np.pi) < 1e-6 else phi  # exactly pi, stored by Cirq as -pi
+        # Exactly pi, which Cirq stores as -pi.
+        phi_sent = np.pi if abs(phi - np.pi) < _PHI_ATOL else phi
         return [
             *before,
             cirq.FSimGate(theta=theta, phi=phi_sent).on(q0, q1).with_tags(*op.tags),
@@ -634,11 +663,12 @@ def with_dynamical_decoupling(
 ) -> cirq.Circuit:
     """Adds dynamical decoupling on idle qubits: X and X^-1 alternately.
 
-    The pulses go only into moments that contain single-qubit gates, so no
-    pulse is played during a two-qubit gate. The two-qubit gates (with their
-    tags) and the unitary of the circuit stay unchanged. Apply it last, e.g.
-    after to_calibrated_fsim_form. In the swap network the measurement qubit
-    idles in most moments (64 of 70 for one Trotter step).
+    The pulses go only into moments without two-qubit gates and without
+    measurements, so no pulse is played during a two-qubit gate or a readout.
+    Between two operations of a qubit the pulses come in pairs of X and X^-1, so
+    every gate of the circuit (with its tags) and the unitary stay unchanged.
+    Apply it last, e.g. after to_calibrated_fsim_form. In the swap network the
+    measurement qubit idles in most moments (64 of 70 for one Trotter step).
 
     A pulse in every single-qubit moment is not always the best choice for
     every qubit: phase errors that the gates of neighbouring qubits cause at
@@ -650,16 +680,17 @@ def with_dynamical_decoupling(
         spacing: Optional {qubit: n}. Between two of its operations such a
             qubit gets a pulse only in every n-th single-qubit moment, every
             other qubit in each one, and always an even number of pulses.
+            Every idle period then starts with X. Without `spacing` the pulse
+            rate is the same as with {}, but X and X^-1 alternate along the
+            whole circuit as in cirq.add_dynamical_decoupling with the schema
+            "X_XINV", counting a free moment that stays without a pulse (the
+            last of an odd number), so an idle period can also start with X^-1.
 
     Returns:
-        The circuit with the decoupling pulses.
+        The circuit with the decoupling pulses, without empty moments.
     """
-    if spacing is None:
-        with_dd = cirq.add_dynamical_decoupling(circuit, schema="X_XINV")
-        return cirq.Circuit(
-            cirq.Moment(op for op in moment if not isinstance(op.gate, cirq.IdentityGate))
-            for moment in with_dd
-        )
+    continued = spacing is None  # the order of X and X^-1, see above
+    spacing = {} if spacing is None else spacing
     if any(n < 1 for n in spacing.values()):
         raise ValueError("spacing must be a positive number of single-qubit moments.")
     moments = [list(moment) for moment in circuit]
@@ -670,13 +701,16 @@ def with_dynamical_decoupling(
     for qubit in sorted(circuit.all_qubits()):
         busy = [k for k, moment in enumerate(circuit) if moment.operation_at(qubit) is not None]
         n = spacing.get(qubit, 1)
+        used = 0  # free moments of this qubit so far, with and without a pulse
         for start, end in zip(busy[:-1], busy[1:]):
             slots = [k for k in range(start + 1, end) if single[k]][n - 1 :: n]
-            for index, k in enumerate(
-                slots[: len(slots) - len(slots) % 2]
-            ):  # X X^-1 pairs: together the identity
-                moments[k].append(cirq.X(qubit) if index % 2 == 0 else (cirq.X**-1).on(qubit))
-    return cirq.Circuit(cirq.Moment(ops) for ops in moments)
+            first = used % 2 if continued else 0
+            # X X^-1 pairs: together the identity.
+            for index, k in enumerate(slots[: len(slots) - len(slots) % 2]):
+                pulse = cirq.X if (first + index) % 2 == 0 else cirq.X**-1
+                moments[k].append(pulse.on(qubit))
+            used += len(slots)
+    return cirq.drop_empty_moments(cirq.Circuit(cirq.Moment(ops) for ops in moments))
 
 
 def separate_single_qubit_moments(circuit: cirq.Circuit) -> cirq.Circuit:

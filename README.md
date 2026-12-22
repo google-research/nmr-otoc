@@ -52,7 +52,7 @@ scrambling in realistic protein NMR experiments][paper]* (arXiv:2611.23213).
 
 *   [`nmr-otoc/pyproject.toml`](nmr-otoc/pyproject.toml) declares `numpy`,
     `scipy` and `cirq-core` as runtime dependencies, and the extra
-    `hardware` (`cirq`, `cirq-google`, `qsimcirq`) for the circuits of the
+    `hardware` (`cirq-google`, `qsimcirq`) for the circuits of the
     hardware experiment; other modules under `nmrotoc/` also import
     `openfermion`, `biopython`, `matplotlib`, `tqdm`, and `requests` (plus
     `openmm` and `pdbfixer` in
@@ -180,6 +180,12 @@ If you use this code in your research, please cite the paper:
 }
 ```
 
+The circuits in `nmrotoc.hardware` and the molecular data in
+`nmrotoc.chem.toluene_9q` and `nmrotoc.chem.dmbp` are those of the experiment in
+*Quantum computation of molecular geometry via many-body nuclear spin echoes*,
+[arXiv:2510.19550][hardware-paper] (2025); if you use them, please cite that
+paper as well.
+
 Companion datasets will be archived on Zenodo. If you use the Lebedev
 quadrature grids via `nmr-otoc-tools`, please also cite the Lebedev and Laikov
 reference listed in [`nmr-otoc-tools/README.md`][tools-citation].
@@ -208,6 +214,7 @@ Copyright 2026 Google LLC.
 [nmr]: https://en.wikipedia.org/wiki/Nuclear_magnetic_resonance
 [otoc]: https://en.wikipedia.org/wiki/Out-of-time-ordered_correlator
 [paper]: https://arxiv.org/abs/2611.23213
+[hardware-paper]: https://arxiv.org/abs/2510.19550
 [pdb]: https://en.wikipedia.org/wiki/Protein_Data_Bank
 [qsim]: https://quantumai.google/qsim
 [rcsb]: https://www.rcsb.org/

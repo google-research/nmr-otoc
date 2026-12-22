@@ -4,6 +4,7 @@
 import itertools
 
 import cirq
+import cirq_google
 import numpy as np
 import pytest
 
@@ -71,6 +72,36 @@ def test_circuit_otoc_rejects_unknown_method_and_zero_states():
         otocs.circuit_otoc(forward, system, QUBITS, THETA, AXIS, n_states=0)
 
 
+@pytest.mark.parametrize("kind", ["swap_network", "seed"])
+def test_circuit_otoc_typicality_agrees_with_dense(kind):
+    """Random states against the full trace, with the spins in the initial and reversed order."""
+    system = _toluene()
+    if kind == "swap_network":
+        forward = trotter.swap_network_trotter_circuit(system, QUBITS, DT, 3)
+    else:
+        forward = trotter.alphaevolve_seed_factory(n_trotter_steps=1)(system, QUBITS, 2 * DT)
+        assert forward.final_qubits == tuple(reversed(QUBITS))
+    dense = otocs.circuit_otoc(forward, system, QUBITS, THETA, AXIS, method="dense")
+    assert 0.5 < dense < 0.6
+    n_states = 8
+    estimate = otocs.circuit_otoc(
+        forward, system, QUBITS, THETA, AXIS, method="typicality", n_states=n_states, seed=0
+    )
+    # For a Haar-random state and A = X W X W^dag, Var <psi|A|psi> <= (1 - C^2) / (2^n + 1) with
+    # C = Tr A / 2^n. The tolerance is three standard deviations of the mean of n_states values.
+    sigma = np.sqrt((1 - dense**2) / ((2**9 + 1) * n_states))
+    assert abs(estimate - dense) < 3 * sigma < 0.04
+    again = otocs.circuit_otoc(
+        forward, system, QUBITS, THETA, AXIS, method="typicality", n_states=n_states, seed=0
+    )
+    assert again == pytest.approx(estimate, abs=1e-12)  # the seed fixes the states
+    # With the empty circuit the butterfly commutes with the measured X: exactly 1 for every state.
+    empty = trotter.ForwardEvolution(cirq.Circuit(), tuple(QUBITS))
+    assert otocs.circuit_otoc(
+        empty, system, QUBITS, THETA, AXIS, method="typicality", n_states=1, seed=0
+    ) == pytest.approx(1.0, abs=1e-12)
+
+
 def test_load_circuits_json_round_trip(tmp_path):
     """Pre-built circuits (e.g. AlphaEvolve output) load from Cirq JSON."""
     q = cirq.LineQubit.range(3)
@@ -82,6 +113,7 @@ def test_load_circuits_json_round_trip(tmp_path):
 
 def test_load_circuits_qasm(tmp_path):
     """An OpenQASM 2 file with one CZ gate loads as a circuit with one operation."""
+    pytest.importorskip("ply")  # cirq reads OpenQASM with it
     path = tmp_path / "circuit.qasm"
     path.write_text('OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\ncz q[0],q[1];\n')
     (circuit,) = otocs.load_circuits(str(path))
@@ -103,6 +135,14 @@ def test_load_circuits_accepts_upper_case_suffix_and_rejects_other_objects(tmp_p
         otocs.load_circuits(str(tmp_path / "mixed.json"))
 
 
+# The two-pulse fSim tag exists in cirq_google from Cirq 1.7 on.
+requires_two_pulse_fsim = pytest.mark.skipif(
+    not hasattr(cirq_google, "TwoPulseFSimTag"),
+    reason="needs cirq_google.TwoPulseFSimTag (Cirq 1.7 or later)",
+)
+
+
+@requires_two_pulse_fsim
 def test_otoc_circuit_matches_make_otoc_circuit_for_every_initial_state():
     """For each basis state, build_otoc_circuit (without light cone) and make_OTOC_circuit give
     the same signed <X> of the measurement spin, and the mean over all states is circuit_otoc."""

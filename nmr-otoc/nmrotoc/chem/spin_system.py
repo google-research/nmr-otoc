@@ -62,7 +62,9 @@ class SpinSystem:
         dq_phase: Global double-quantum phase a (see module docstring).
         source: Free-text provenance of the couplings.
 
-    Both matrices have to be real and are kept as read-only copies.
+    Both matrices have to be real and are kept as read-only copies. An input that is
+    symmetric only within the tolerance of np.allclose is stored as its symmetric part
+    (m + m^T) / 2, so that [i, j] and [j, i] always hold the same number.
     """
 
     labels: Tuple[str, ...]
@@ -84,14 +86,18 @@ class SpinSystem:
                 raise ValueError(f"{name} must be real.")  # the Hamiltonian has to be Hermitian
             # The system keeps its own read-only copy: later changes of the input do not reach it.
             matrix = np.array(matrix.real, dtype=float)
-            matrix.setflags(write=False)
-            object.__setattr__(self, name, matrix)
             if matrix.shape != (n, n):
                 raise ValueError(f"{name} must have shape {(n, n)}. Received: {matrix.shape}")
             if not np.allclose(matrix, matrix.T):
                 raise ValueError(f"{name} must be symmetric.")
             if np.any(np.diag(matrix) != 0):
                 raise ValueError(f"{name} must have a zero diagonal.")  # no self-coupling
+            # The Hamiltonian reads the entries [i, j] with i < j, the circuit builders also
+            # [j, i]: the symmetric part gives both the same number. It leaves an exactly
+            # symmetric input unchanged.
+            matrix = (matrix + matrix.T) / 2
+            matrix.setflags(write=False)
+            object.__setattr__(self, name, matrix)
         indices = (self.measurement, *self.butterfly)
         if any(not 0 <= i < n for i in indices):
             raise ValueError(f"Spin indices must lie in [0, {n}). Received: {indices}")
@@ -275,13 +281,22 @@ BUTTERFLY_AXIS: Tuple[float, float, float] = tuple(np.array([0.0, 2.0, 1.0]) / n
 
 
 def butterfly_angle(methyl_offset_hz: float) -> float:
-    """Computes the BLEW12 butterfly rotation angle on n.I (Eq. S33).
+    """Computes the signed BLEW12 butterfly rotation angle on n.I (Eqs. S33 and S34).
+
+    The butterfly rotates every methyl proton by exp(-i theta n.I) = exp(-i theta/2 n.sigma),
+    the convention of spin_system.rotation_matrix, with n = BUTTERFLY_AXIS and
+    theta = eta * omega * 2 l * 12 t_p, where omega = 2 pi * methyl_offset_hz. A negative
+    offset therefore gives a negative angle. TOLUENE_BUTTERFLY_ANGLE and DMBP_BUTTERFLY_ANGLE
+    hold the magnitude of this angle.
 
     Args:
         methyl_offset_hz: Methyl chemical-shift offset from the carrier in Hz.
+
+    Returns:
+        The rotation angle theta in rad, with the sign of the offset.
     """
     eta, l, t_p = 2 * np.sqrt(5) / (3 * np.pi), 2, 10.5e-6
-    return abs(eta * 2 * np.pi * methyl_offset_hz * 2 * l * 12 * t_p)
+    return eta * 2 * np.pi * methyl_offset_hz * 2 * l * 12 * t_p
 
 
 def to_experiment(system: SpinSystem) -> "NMROTOCExperiment":
