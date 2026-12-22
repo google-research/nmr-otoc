@@ -50,10 +50,12 @@ scrambling in realistic protein NMR experiments][paper]* (arXiv:2611.23213).
 
 *   Python 3.12 or later is required
 
-*   [`nmr-otoc/setup.py`](nmr-otoc/setup.py) does not declare runtime
-    dependencies in `install_requires`; modules under `nmrotoc/` import
-    `numpy`, `scipy`, `cirq`, `qsimcirq`, `openfermion`, `biopython`,
-    `matplotlib`, `tqdm`, and `requests` (plus `openmm` and `pdbfixer` in
+*   [`nmr-otoc/pyproject.toml`](nmr-otoc/pyproject.toml) declares `numpy`,
+    `scipy` and `cirq-core` as runtime dependencies, and the extra
+    `hardware` (`cirq`, `cirq-google`, `qsimcirq`) for the circuits of the
+    hardware experiment; other modules under `nmrotoc/` also import
+    `openfermion`, `biopython`, `matplotlib`, `tqdm`, and `requests` (plus
+    `openmm` and `pdbfixer` in
     [`nmrotoc/chem/clean_pdb.py`](nmr-otoc/nmrotoc/chem/clean_pdb.py)).
 
 ### Install from source

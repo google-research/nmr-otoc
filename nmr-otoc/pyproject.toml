@@ -1,0 +1,38 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-3-Clause-Clear
+
+[project]
+name = "nmrotoc"
+description = "Tools for simulating nuclear magnetic resonance out-of-time-order correlators."
+version = "0.0.1"
+authors = [{name = "Thomas O'Brien", email = "teobrien@google.com"}]
+dependencies = [
+    "cirq-core",
+    "numpy",
+    "scipy",
+]
+requires-python = ">= 3.11"
+
+[project.optional-dependencies]
+# Circuits of the hardware experiment (nmrotoc.hardware): the two-pulse fSim gates carry
+# cirq_google.TwoPulseFSimTag, which exists from Cirq 1.7 on.
+hardware = [
+    "cirq>=1.7",
+    "cirq-google>=1.7",
+    "qsimcirq>=0.22",
+]
+# Only needed to load OpenQASM circuits with nmrotoc.circuits.otocs.load_circuits.
+qasm = [
+    "ply",
+]
+testing = [
+    "pytest",
+    "ply",
+]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["nmrotoc*"]
