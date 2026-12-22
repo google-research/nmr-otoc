@@ -19,6 +19,8 @@ authors:
     given-names: Thomas E.
   - family-names: Bengs
     given-names: Christian
+  - family-names: Del Toro Barba
+    given-names: Alexander
 preferred-citation:
   type: article
   title: "Modeling quantum information scrambling in realistic protein NMR experiments"

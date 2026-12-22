@@ -183,8 +183,7 @@ If you use this code in your research, please cite the paper:
 The circuits in `nmrotoc.hardware` and the molecular data in
 `nmrotoc.chem.toluene_9q` and `nmrotoc.chem.dmbp` are those of the experiment in
 *Quantum computation of molecular geometry via many-body nuclear spin echoes*,
-[arXiv:2510.19550][hardware-paper] (2025); if you use them, please cite that
-paper as well.
+[arXiv:2510.19550][hardware-paper] (2025).
 
 Companion datasets will be archived on Zenodo. If you use the Lebedev
 quadrature grids via `nmr-otoc-tools`, please also cite the Lebedev and Laikov
