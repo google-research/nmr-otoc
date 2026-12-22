@@ -6,6 +6,7 @@ from typing import Optional, List
 import cirq
 import numpy as np
 import scipy
+import scipy.linalg
 
 I = np.identity(2)
 X = np.array([[0, 1], [1, 0]])
@@ -90,3 +91,21 @@ def dipolar_gate_fsim(dt, q0, q1, het, hom, swap=False, tol=1e-5):
         )
     return circuit
 
+
+# Exact two-qubit unitaries of the Trotter circuits of the molecular NMR-OTOC experiment
+# (arXiv:2510.19550, SI VIII.C). Up to a global phase, dq_swap_unitary(c, 0, dt, zz) is the
+# unitary of dq_gate_fsim(dt, q0, q1, het=zz, hom=c, swap=True), and zz_unitary(z, dt) that of
+# dq_gate_fsim(dt, q0, q1, het=z, hom=0).
+
+
+def dq_swap_unitary(c: float, dq_phase: float, dt: float, zz: float = 0.0) -> np.ndarray:
+    """SWAP @ exp(-i dt [c (cos a (XX - YY) + sin a (XY + YX)) + zz ZZ]) with a = dq_phase."""
+    dq_term = np.cos(dq_phase) * (np.kron(X, X) - np.kron(Y, Y))
+    dq_term = dq_term + np.sin(dq_phase) * (np.kron(X, Y) + np.kron(Y, X))
+    generator = c * dq_term + zz * np.kron(Z, Z)
+    return SWAP @ scipy.linalg.expm(-1j * dt * generator)
+
+
+def zz_unitary(z: float, dt: float) -> np.ndarray:
+    """exp(-i dt z ZZ), diagonal."""
+    return np.diag(np.exp(-1j * dt * z * np.array([1, -1, -1, 1])))

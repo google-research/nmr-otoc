@@ -18,6 +18,11 @@ from nmrotoc.dataclasses import (
     SwapNetworkProductFormulaObj,
     NestedProductFormulaObj,
 )
+import dataclasses
+from typing import Literal, Sequence
+from nmrotoc.chem.spin_system import SpinSystem
+from nmrotoc.circuits.compilation import two_pulse_fsim_tag
+from nmrotoc.circuits.gates import dq_swap_unitary, zz_unitary
 
 I = np.identity(2)
 X = np.array([[0, 1], [1, 0]])
@@ -1038,3 +1043,281 @@ def mixed_times_trotterize_xzy_dq_hamiltonian(
 
     return trotter_circuit_obj
 
+
+# Trotter circuits of the molecular NMR-OTOC experiment in the gate form that ran on hardware
+# (arXiv:2510.19550). They build the Trotterized forward evolution U(t) of a SpinSystem on a
+# linear chain of qubits:
+#   - ForwardEvolution, CircuitFactory: U(t) plus the spin-to-qubit mapping after U(t), which
+#     the butterfly needs.
+#   - swap_network_trotter_circuit: 9Q toluene circuit (SI VIII.B-E) with the gate sets
+#     "matrix" (exact unitaries), "fsim" (composite fSim, SI VIII.D, tagged for the two-pulse
+#     implementation on Quantum Engine) and "cz" (CZ decomposition for CZ-based devices).
+#   - alphaevolve_seed_circuit: 15Q CZ circuit of the kind AlphaEvolve started from
+#     (Methods): a first-order Trotter swap network.
+
+GateSet = Literal["matrix", "fsim", "cz"]
+
+
+@dataclasses.dataclass(frozen=True)
+class ForwardEvolution:
+    """Circuit for U(t) and the qubit that holds each spin after it.
+
+    Attributes:
+        circuit: The forward evolution U(t).
+        final_qubits: final_qubits[spin] is the qubit holding that spin after U(t).
+            Before U(t), spin i is on qubits[i].
+    """
+
+    circuit: cirq.Circuit
+    final_qubits: Tuple[cirq.Qid, ...]
+
+
+CircuitFactory = Callable[[SpinSystem, Sequence[cirq.Qid], float], ForwardEvolution]
+
+
+def _dq_swap_ops(
+    q0: cirq.Qid, q1: cirq.Qid, c: float, dq_phase: float, dt: float, gate_set: GateSet
+) -> List[cirq.Operation]:
+    if gate_set == "matrix":
+        return [cirq.MatrixGate(dq_swap_unitary(c, dq_phase, dt), name="DQ+SWAP").on(q0, q1)]
+    if gate_set == "cz":
+        return list(
+            cirq.two_qubit_matrix_to_cz_operations(
+                q0, q1, dq_swap_unitary(c, dq_phase, dt), allow_partial_czs=False
+            )
+        )
+    fsim = (
+        cirq.FSimGate(theta=np.pi / 2 + 2 * c * dt, phi=np.pi)
+        .on(q0, q1)
+        .with_tags(two_pulse_fsim_tag())
+    )
+    ops = [cirq.X(q1), fsim, cirq.X(q0), (cirq.S**-1).on(q0), cirq.S.on(q1)]
+    if dq_phase:
+        # rz(a/2) on both qubits rotates XX - YY into cos(a)(XX - YY) + sin(a)(XY + YX).
+        ops = [
+            cirq.rz(-dq_phase / 2).on(q0),
+            cirq.rz(-dq_phase / 2).on(q1),
+            *ops,
+            cirq.rz(dq_phase / 2).on(q0),
+            cirq.rz(dq_phase / 2).on(q1),
+        ]
+    return ops
+
+
+def _zz_ops(
+    q0: cirq.Qid, q1: cirq.Qid, z: float, dt: float, gate_set: GateSet
+) -> List[cirq.Operation]:
+    if gate_set == "matrix":
+        return [cirq.MatrixGate(zz_unitary(z, dt), name="ZZ").on(q0, q1)]
+    if gate_set == "cz":
+        return list(
+            cirq.two_qubit_matrix_to_cz_operations(
+                q0, q1, zz_unitary(z, dt), allow_partial_czs=False
+            )
+        )
+    beta = z * dt  # exp(-i beta ZZ) = CPHASE(-4 beta) x Z phases (up to a global phase)
+    return [
+        cirq.FSimGate(theta=0.0, phi=4 * beta).on(q0, q1).with_tags(two_pulse_fsim_tag()),
+        cirq.ZPowGate(exponent=2 * beta / np.pi).on(q0),
+        cirq.ZPowGate(exponent=2 * beta / np.pi).on(q1),
+    ]
+
+
+# Swap-network Trotter step (SI VIII.B-E, Fig. S49):
+#   13C-H1 (dt/2) | network pass (dt/2) | network pass (dt/2) | 13C-H1 (dt/2)
+# Adjacent 13C-H1 half-gates between steps merge into one full-step gate.
+def swap_network_trotter_circuit(
+    system: SpinSystem,
+    qubits: Sequence[cirq.Qid],
+    dt: float,
+    n_steps: int,
+    gate_set: GateSet = "matrix",
+) -> ForwardEvolution:
+    """First-order Trotter circuit for U(n_steps * dt) in a linear swap network.
+
+    The measurement spin sits at one end of the chain and couples only to its
+    neighbour (interaction frame of the 13C-H1 coupling, SI VIII.B); the other
+    spins traverse a swap network with one gate per pair and network pass.
+
+    Args:
+        system: Spin system whose measurement spin is spin 0 and couples at most
+            to spin 1 (e.g. toluene_9q(only_c_h1=True)); the other spins couple
+            to each other only through double-quantum terms.
+        qubits: Linear chain of qubits; qubits[i] holds spin i at the start.
+        dt: Trotter step in seconds (one TARDIS-2 cycle, 378 us, for toluene).
+        n_steps: Number of Trotter steps (0 gives the empty circuit).
+        gate_set: "matrix", "fsim" or "cz" (see above).
+
+    Returns:
+        The circuit and the final spin-to-qubit mapping (the identity, because
+        every Trotter step contains two network passes).
+
+    Raises:
+        ValueError: If the system does not have the required structure.
+    """
+    n = system.n_spins
+    if n < 2:
+        raise ValueError("Need at least two spins.")
+    if len(qubits) != n:
+        raise ValueError(f"Need {n} qubits, received {len(qubits)}.")
+    if n_steps < 0:
+        raise ValueError(f"The number of Trotter steps must not be negative, received {n_steps}.")
+    if system.measurement != 0:
+        raise ValueError("The measurement spin must be spin 0.")
+    if np.any(system.dq[0] != 0):
+        raise ValueError("The measurement spin must not have double-quantum couplings.")
+    partners = set(np.flatnonzero(system.zz[0]))
+    if not partners <= {1}:
+        raise ValueError(
+            "The measurement spin may only couple to spin 1; use "
+            "SpinSystem.keep_measurement_couplings first."
+        )
+    if np.any(system.zz[1:, 1:] != 0):
+        raise ValueError(
+            "The swap network implements only double-quantum couplings between the "
+            "other spins, but the system has ZZ couplings between them."
+        )
+    if gate_set not in ("matrix", "fsim", "cz"):
+        raise ValueError(f"Unknown gate set '{gate_set}'.")
+    if n_steps == 0:
+        return ForwardEvolution(cirq.Circuit(), tuple(qubits))
+
+    z_c_h1 = system.zz[0, 1]
+    position_to_spin = list(range(n))  # position_to_spin[p]: spin currently on qubits[p]
+    moments: List[List[cirq.Operation]] = []
+
+    def c_h1_layer(duration: float):
+        if z_c_h1 != 0:
+            moments.append(_zz_ops(qubits[0], qubits[1], z_c_h1, duration, gate_set))
+
+    def network_pass(duration: float):
+        n_protons = n - 1
+        for layer in range(n_protons):
+            ops = []
+            for p in range(1 + layer % 2, n - 1, 2):  # neighbouring positions (p, p + 1)
+                i, j = position_to_spin[p], position_to_spin[p + 1]
+                ops += _dq_swap_ops(
+                    qubits[p], qubits[p + 1], system.dq[i, j], system.dq_phase, duration, gate_set
+                )
+                position_to_spin[p], position_to_spin[p + 1] = j, i  # the gate swaps the spins
+            moments.append(ops)
+
+    c_h1_layer(dt / 2)
+    for step in range(n_steps):
+        network_pass(dt / 2)
+        network_pass(dt / 2)
+        c_h1_layer(dt if step < n_steps - 1 else dt / 2)  # merged half gates between steps
+
+    if gate_set == "matrix":
+        circuit = cirq.Circuit(cirq.Moment(ops) for ops in moments if ops)  # one layer per moment
+    else:
+        # Pack every gate as early as possible, so that the circuit depth (and the idle time in
+        # noisy simulations) does not depend on how the single-qubit gates happen to be split.
+        circuit = cirq.align_left(cirq.Circuit(op for ops in moments for op in ops))
+    final_qubits = tuple(qubits[position_to_spin.index(spin)] for spin in range(n))
+    return ForwardEvolution(circuit, final_qubits)
+
+
+def swap_network_factory(dt: float, gate_set: GateSet = "matrix") -> CircuitFactory:
+    """CircuitFactory for the 9Q swap network: t must be a multiple of dt > 0."""
+    if dt <= 0:
+        raise ValueError(f"The Trotter step must be positive, received {dt}.")
+
+    def factory(system: SpinSystem, qubits: Sequence[cirq.Qid], t: float) -> ForwardEvolution:
+        n_steps = int(round(t / dt))
+        if not np.isclose(n_steps * dt, t, rtol=0, atol=1e-9 * dt):
+            raise ValueError(f"Time {t} s is not a multiple of the Trotter step {dt} s.")
+        return swap_network_trotter_circuit(system, qubits, dt, n_steps, gate_set)
+
+    return factory
+
+
+def alphaevolve_seed_circuit(
+    t: float,
+    n_trotter_steps: int,
+    homonuclear_couplings,
+    heteronuclear_couplings,
+    onsite_terms,
+    *,
+    dq_phase: float = np.pi / 2,
+) -> cirq.Circuit:
+    """15Q CZ circuit of the kind AlphaEvolve started from (Methods).
+
+    A dense brick-wall first-order Trotter swap network over all spins, compiled
+    to CZ gates. It is the starting point of the circuit optimization in the
+    paper, not its result: the optimized circuits are not part of this module and
+    can be used through load_circuits.
+
+    Args:
+        t: Evolution time in seconds.
+        n_trotter_steps: Number of Trotter steps; each is one pass of the network.
+        homonuclear_couplings: (n, n) matrix of double-quantum couplings in rad/s.
+        heteronuclear_couplings: (n, n) matrix of ZZ couplings in rad/s.
+        onsite_terms: n on-site Z terms in rad/s.
+        dq_phase: Phase of the double-quantum term (pi/2 for TARDIS-1).
+
+    Returns:
+        A CZ circuit on cirq.LineQubit.range(n). After an odd number of steps
+        the spin order on the chain is reversed. For t = 0 the circuit is
+        empty, whatever the number of steps, and the order stays as it is.
+
+    Raises:
+        ValueError: If t or n_trotter_steps is negative, or if t > 0 is to be
+            covered with zero steps.
+    """
+    if t < 0:
+        raise ValueError(f"The evolution time must not be negative, received {t}.")
+    if n_trotter_steps < 0 or (n_trotter_steps == 0 and t > 0):
+        raise ValueError(f"Need at least one Trotter step for t > 0, received {n_trotter_steps}.")
+    homonuclear = np.asarray(homonuclear_couplings, dtype=float)
+    heteronuclear = np.asarray(heteronuclear_couplings, dtype=float)
+    onsite = np.asarray(onsite_terms, dtype=float)
+    n = homonuclear.shape[0]
+    qubits = cirq.LineQubit.range(n)
+    if n_trotter_steps == 0 or t == 0:
+        return cirq.Circuit()
+    dt = t / n_trotter_steps
+    position_to_spin = list(range(n))
+    ops: List[cirq.Operation] = []
+    for _ in range(n_trotter_steps):
+        for position, spin in enumerate(position_to_spin):
+            if onsite[spin] != 0:
+                ops.append(cirq.rz(2 * onsite[spin] * dt).on(qubits[position]))  # exp(-i dt h Z)
+        for layer in range(n):  # n layers: every pair is adjacent once, order reversed
+            for position in range(layer % 2, n - 1, 2):
+                i, j = position_to_spin[position], position_to_spin[position + 1]
+                unitary = dq_swap_unitary(homonuclear[i, j], dq_phase, dt, zz=heteronuclear[i, j])
+                ops.append(cirq.MatrixGate(unitary).on(qubits[position], qubits[position + 1]))
+                position_to_spin[position], position_to_spin[position + 1] = j, i
+    compiled = cirq.optimize_for_target_gateset(cirq.Circuit(ops), gateset=cirq.CZTargetGateset())
+    return cirq.drop_empty_moments(cirq.align_left(compiled))  # as parallel as possible
+
+
+def alphaevolve_seed_factory(n_trotter_steps: int = 1) -> CircuitFactory:
+    """CircuitFactory that builds alphaevolve_seed_circuit for a SpinSystem on a chain of qubits.
+
+    The factory needs one qubit per spin and a time t >= 0 (ValueError otherwise).
+
+    Raises:
+        ValueError: If n_trotter_steps is smaller than 1.
+    """
+    if n_trotter_steps < 1:
+        raise ValueError(f"Need at least one Trotter step, received {n_trotter_steps}.")
+
+    def factory(system: SpinSystem, qubits: Sequence[cirq.Qid], t: float) -> ForwardEvolution:
+        if t < 0:
+            raise ValueError(f"The evolution time must not be negative, received {t}.")
+        n = system.n_spins
+        if len(qubits) != n:
+            raise ValueError(f"Need {n} qubits, received {len(qubits)}.")
+        steps = n_trotter_steps if t > 0 else 0
+        circuit = alphaevolve_seed_circuit(
+            t, steps, system.dq, system.zz, np.zeros(n), dq_phase=system.dq_phase
+        )
+        mapping = dict(zip(cirq.LineQubit.range(n), qubits))
+        circuit = circuit.transform_qubits(lambda q: mapping[q])  # place on the given chain
+        # Each step is one network pass, which reverses the order of the spins on the chain.
+        final = tuple(qubits[n - 1 - s] if steps % 2 else qubits[s] for s in range(n))
+        return ForwardEvolution(circuit, final)
+
+    return factory
